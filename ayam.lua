@@ -9,7 +9,6 @@ local Window = Rayfield:CreateWindow({
     KeySystem = false,
 })
 
--- ── services ───────────────────────────────────────────────────────────────
 local VirtualUser     = game:GetService("VirtualUser")
 local Players         = game:GetService("Players")
 local RunService      = game:GetService("RunService")
@@ -23,7 +22,6 @@ local CarData         = Remotes.GetClientCustomizationData:InvokeServer()
 local StartUang       = StatsFolder.Uang.Value
 local StartTime       = os.time()
 
--- ── globals ────────────────────────────────────────────────────────────────
 _G.AutoFull        = false
 _G.AntiAFK         = true
 _G.AutoRejoin      = false
@@ -37,13 +35,11 @@ _G.StartTime       = os.time()
 _G.AutoKickEnabled = false
 _G.WebhookEnabled  = false
 
--- ── tunables ───────────────────────────────────────────────────────────────
-local TWEEN_SPEED      = 100
+local TWEEN_SPEED      = 55
 local ARRIVE_DELAY     = 60
 local INCOME_THRESHOLD = 30_000_000
 local STAFF_GROUP_ID   = 269201883
 
--- ── state ──────────────────────────────────────────────────────────────────
 local isWaitingInZone      = false
 local jobStarted           = false
 local TargetUang           = 0
@@ -58,12 +54,10 @@ local busOptions           = {}
 local isCycleResetting     = false
 local lockedRootPart       = nil
 
--- ── recovery state ─────────────────────────────────────────────────────────
 local lastCheckpointName   = ""
 local lastCheckpointFolder = "Checkpoints"
 local isRecovering         = false
 
--- ── route state ────────────────────────────────────────────────────────────
 local RouteData        = {}
 local RouteSortedKeys  = {}
 local SelectedRouteKey = ""
@@ -72,7 +66,6 @@ local LabelToKey       = {}
 local StatusLabel, UangLabel, EarningLabel, TimeLabel, FPSLabel, PingLabel
 local RouteRewardLabel
 
--- ── blackscreen ────────────────────────────────────────────────────────────
 local BlackScreen        = Instance.new("ScreenGui")
 BlackScreen.Name         = "ProjectsionBlackout"
 BlackScreen.Parent       = game:GetService("CoreGui")
@@ -90,7 +83,6 @@ task.spawn(function()
     while task.wait(0.5) do BlackScreen.Enabled = _G.blackscreen end
 end)
 
--- ── anti-afk ──────────────────────────────────────────────────────────────
 for _, c in getconnections(LP.Idled) do
     pcall(c.Disable, c)
     pcall(c.Disconnect, c)
@@ -102,11 +94,6 @@ LP.Idled:Connect(function()
     end
 end)
 
--- ══════════════════════════════════════════════════════════════════════════
--- UNHEARTBEAT — PLAYFAIR BYPASS
---   Runs at identity 2; kills detection hooks on Heartbeat/Stepped/Rendered,
---   then sweeps GC for residual Playfair functions and neutralizes them.
--- ══════════════════════════════════════════════════════════════════════════
 local function UnHeartBeat()
     setthreadidentity(2)
     local signals = { RunService.Heartbeat, RunService.Stepped }
@@ -120,10 +107,10 @@ local function UnHeartBeat()
                     local ok, src = pcall(debug.info, fn, "s")
                     if not ok or not src then return end
                     local lsrc = src:lower()
-                    if lsrc:find("playfair")  or lsrc:find("fairplay")
+                    if lsrc:find("playfair") or lsrc:find("fairplay")
                     or lsrc:find("anticheat") or lsrc:find("anti_cheat")
-                    or lsrc:find("cheating")  or lsrc:find("detection") then
-                        if conn.Disable    then conn:Disable()
+                    or lsrc:find("cheating") or lsrc:find("detection") then
+                        if conn.Disable then conn:Disable()
                         elseif conn.Disconnect then conn:Disconnect() end
                     end
                 end)
@@ -152,9 +139,6 @@ task.delay(2,  UnHeartBeat)
 task.delay(10, UnHeartBeat)
 task.delay(30, UnHeartBeat)
 
--- ══════════════════════════════════════════════════════════════════════════
--- STAFF GROUP KICK
--- ══════════════════════════════════════════════════════════════════════════
 local kickedSelf     = true
 local checkedPlayers = {}
 
@@ -201,7 +185,6 @@ task.spawn(function()
     end
 end)
 
--- ── format helpers ─────────────────────────────────────────────────────────
 local function formatRS(amount)
     local f = tostring(math.floor(amount))
     local k
@@ -224,7 +207,6 @@ local function SetStatus(text)
     if StatusLabel then StatusLabel:Set("Status: " .. text) end
 end
 
--- ── unlock helper ──────────────────────────────────────────────────────────
 local function unlockVehicle()
     if lockedRootPart and lockedRootPart.Parent then
         lockedRootPart.Anchored               = false
@@ -234,7 +216,6 @@ local function unlockVehicle()
     lockedRootPart = nil
 end
 
--- ── get owned bus from workspace ───────────────────────────────────────────
 local function GetMyBus()
     local spawnedFolder = workspace:FindFirstChild("SpawnedVehicles")
     if not spawnedFolder then return nil end
@@ -250,78 +231,70 @@ local function GetMyBus()
     return nil
 end
 
--- ══════════════════════════════════════════════════════════════════════════
--- FLIGHT ENGINE (ported from RideGO — avoidant flight + ground landing)
---   BUS_HOVER      : studs above detected ground during flight
---   BUS_LAND       : studs above ground on final snap
---   BUS_VOID_*     : void-crossing step/step-count/margin/wait
---   BUS_SCAN_*     : lookahead scan step + interval
---   BUS_BRAKE_D/P/J: deceleration ceiling, proportion, jerk
--- ══════════════════════════════════════════════════════════════════════════
-local BUS_MAX_SPEED   = 450
-local BUS_HOVER       = 8
-local BUS_LAND        = 2
-local BUS_VOID_STEP   = 300
-local BUS_VOID_STEPS  = 40
-local BUS_VOID_WAIT   = 0.1
-local BUS_VOID_MARGIN = 150
-local BUS_SCAN_STEP   = 50
-local BUS_SCAN_IVTL   = 0.12
-local BUS_RAY_ABOVE   = 1000
-local BUS_RAY_LEN     = 5000
-local BUS_ACCEL       = 150
-local BUS_BRAKE_D     = 100
-local BUS_BRAKE_P     = 0.75
-local BUS_BRAKE_J     = 120
-local BUS_ARRIVE      = 6
-local BUS_TURN        = 0.18
-
-local BUS_DOWN    = Vector3.new(0, -1000, 0)
-local BUS_OFFSETS = {
-    Vector3.new(0,  0,  0),
-    Vector3.new(0,  0,  12), Vector3.new(0,  0, -12),
-    Vector3.new(12, 0,  0),  Vector3.new(-12, 0,  0),
-}
-
 local busRayParams      = RaycastParams.new()
 busRayParams.FilterType = Enum.RaycastFilterType.Exclude
 local busLastRayBuild   = 0
 
-local function busBuildBlacklist()
-    local bl = {}
-    local char = LP.Character
-    if char then table.insert(bl, char) end
-    local bus = GetMyBus()
-    if bus then table.insert(bl, bus) end
-    return bl
-end
+local BUS_MAX_SPEED   = 72
+local BUS_MIN_SPEED   = 14
+local BUS_HOVER       = 11
+local BUS_LAND        = 2.5
+local BUS_ARRIVE      = 5
+local BUS_ACCEL       = 22
+local BUS_BRAKE_D     = 55
+local BUS_BRAKE_P     = 0.72
+local BUS_BRAKE_J     = 60
+local BUS_TURN        = 0.09
+local BUS_JITTER_INT  = 2.2
+local BUS_SCAN_STEP   = 40
+local BUS_SCAN_IVTL   = 0.15
+local BUS_VOID_MARGIN = 120
+local BUS_RAY_ABOVE   = 1200
+local BUS_RAY_LEN     = 6000
+local BUS_STEP_DIST   = 80
+local BUS_STEP_MAX    = 60
+local BUS_STEP_WAIT   = 0.18
 
-local function busRefreshRay(force)
+local BUS_DOWN = Vector3.new(0, -2000, 0)
+local BUS_OFFSETS = {
+    Vector3.new(0,  0,  0),
+    Vector3.new(0,  0,  14), Vector3.new(0,  0, -14),
+    Vector3.new(14, 0,  0),  Vector3.new(-14, 0,  0),
+    Vector3.new(10, 0,  10), Vector3.new(-10, 0, -10),
+    Vector3.new(10, 0, -10), Vector3.new(-10, 0,  10),
+}
+
+local function busRefreshRay(char, bus)
     local now = os.clock()
-    if not force and now - busLastRayBuild < 0.5 then return end
+    if now - busLastRayBuild < 0.4 then return end
     busLastRayBuild = now
-    busRayParams.FilterDescendantsInstances = busBuildBlacklist()
+    local bl = {}
+    if char then table.insert(bl, char) end
+    if bus  then table.insert(bl, bus)  end
+    busRayParams.FilterDescendantsInstances = bl
 end
 
-local function busFindGroundY(origin)
-    busRefreshRay(false)
+local function busFindGroundY(origin, char, bus)
+    busRefreshRay(char, bus)
     local highest = nil
     for _, off in ipairs(BUS_OFFSETS) do
         local r = workspace:Raycast(origin + off, BUS_DOWN, busRayParams)
-        if r and (not highest or r.Position.Y > highest) then highest = r.Position.Y end
+        if r and (not highest or r.Position.Y > highest) then
+            highest = r.Position.Y
+        end
     end
     return highest
 end
 
-local function busFindLandingY(origin)
-    busRefreshRay(false)
+local function busFindLandingY(origin, char, bus)
+    busRefreshRay(char, bus)
     local start = Vector3.new(origin.X, origin.Y + BUS_RAY_ABOVE, origin.Z)
     local r = workspace:Raycast(start, Vector3.new(0, -BUS_RAY_LEN, 0), busRayParams)
     return r and r.Position.Y or nil
 end
 
-local function busHasGroundAt(origin)
-    busRefreshRay(false)
+local function busHasGroundAt(origin, char, bus)
+    busRefreshRay(char, bus)
     for _, off in ipairs(BUS_OFFSETS) do
         if workspace:Raycast(origin + off, BUS_DOWN, busRayParams) then return true end
     end
@@ -351,18 +324,14 @@ local function busGetMovers(primary)
         bg           = Instance.new("BodyGyro")
         bg.Name      = "BUS_BG"
         bg.MaxTorque = Vector3.new(1e9, 1e9, 1e9)
-        bg.P         = 3000
-        bg.D         = 500
+        bg.P         = 2800
+        bg.D         = 450
         bg.CFrame    = primary.CFrame
         bg.Parent    = primary
     end
     return bv, bg
 end
 
--- ── flyToCheckpoint ────────────────────────────────────────────────────────
---   Straight-line BodyVelocity flight with void scanning + ground tracking.
---   Skips flight entirely when already within BUS_ARRIVE studs of target.
---   Lands on detected ground at arrival; destroys movers after.
 local function flyToCheckpoint(targetPos)
     local char = LP.Character or LP.CharacterAdded:Wait()
     local hum  = char:FindFirstChildOfClass("Humanoid")
@@ -379,10 +348,10 @@ local function flyToCheckpoint(targetPos)
     end
     if not primary then return false end
 
+    local myBus      = GetMyBus()
     local flatTarget = Vector3.new(targetPos.X, 0, targetPos.Z)
     local flatNow    = Vector3.new(primary.Position.X, 0, primary.Position.Z)
 
-    -- Already on top of target — snap and exit, no flight overhead
     if (flatNow - flatTarget).Magnitude <= BUS_ARRIVE then
         targetModel:PivotTo(CFrame.new(targetPos))
         primary.AssemblyLinearVelocity  = Vector3.zero
@@ -390,7 +359,6 @@ local function flyToCheckpoint(targetPos)
         return true
     end
 
-    -- Live noclip during flight: CanCollide only, velocity left to BV
     local noclipConn = RunService.Heartbeat:Connect(function()
         pcall(function()
             for _, p in ipairs(targetModel:GetDescendants()) do
@@ -403,10 +371,12 @@ local function flyToCheckpoint(targetPos)
     end)
 
     pcall(function()
-        if targetModel.SetNetworkOwner then targetModel:SetNetworkOwner(LP) end
+        if targetModel.SetNetworkOwner then
+            targetModel:SetNetworkOwner(LP)
+        end
     end)
 
-    busRefreshRay(true)
+    busRefreshRay(char, myBus)
     local bv, bg = busGetMovers(primary)
     bv.MaxForce  = Vector3.new(1e9, 1e9, 1e9)
     bv.Velocity  = Vector3.zero
@@ -418,15 +388,34 @@ local function flyToCheckpoint(targetPos)
     local curDecel       = 0
     local moveDir        = Vector3.zero
     local smoothedLook   = primary.CFrame
-    local nextVoidScanAt = 0
+    local nextVoidAt     = 0
+    local nextJitterAt   = 0
+    local jitterMul      = 1.0
     local minDist        = math.huge
     local reached        = false
     local maxSpd         = math.min(TWEEN_SPEED, BUS_MAX_SPEED)
 
+    local function findNearbyGround(fromPos, dir, startFraction)
+        local tryFracs = {}
+        local steps = 12
+        for i = 0, steps do
+            table.insert(tryFracs, startFraction - (startFraction * i / steps))
+        end
+        for _, frac in ipairs(tryFracs) do
+            if frac < 0 then break end
+            local candidate = fromPos + dir * frac
+            local gY = busFindGroundY(candidate, char, myBus)
+                    or busFindLandingY(candidate, char, myBus)
+            if gY then
+                return candidate, gY
+            end
+        end
+        return nil, nil
+    end
+
     local function crossVoid(startPos, dir, voidStartDist)
-        -- Brake to full stop before the gap
         local guard = 0
-        while curSpeed > 1 and guard < 400 do
+        while curSpeed > 0.5 and guard < 500 do
             guard += 1
             if not bv.Parent then break end
             local stepDt = math.clamp(RunService.Heartbeat:Wait(), 0.005, 0.1)
@@ -438,59 +427,59 @@ local function flyToCheckpoint(targetPos)
         if bv.Parent then bv.Velocity = Vector3.zero end
         primary.AssemblyLinearVelocity  = Vector3.zero
         primary.AssemblyAngularVelocity = Vector3.zero
-        task.wait(0.3)
+        task.wait(0.4)
         if not _G.AutoFull then return false end
 
-        -- Step back from void edge and begin stepping across
-        local safePos = startPos + dir * math.max(0, voidStartDist - 20)
-        local safeY   = busFindGroundY(safePos) or startPos.Y
-        targetModel:PivotTo(CFrame.new(safePos.X, safeY + BUS_HOVER, safePos.Z))
+        local edgePos = startPos + dir * math.max(0, voidStartDist - 15)
+        local edgeGY  = busFindGroundY(edgePos, char, myBus) or startPos.Y
+        targetModel:PivotTo(CFrame.new(edgePos.X, edgeGY + BUS_HOVER, edgePos.Z))
         primary.AssemblyLinearVelocity  = Vector3.zero
         primary.AssemblyAngularVelocity = Vector3.zero
         smoothedLook = primary.CFrame; bg.CFrame = smoothedLook
-        task.wait(0.2)
+        task.wait(0.25)
 
-        local stepPos = Vector3.new(safePos.X, safeY + BUS_HOVER, safePos.Z)
-        local landed  = false
-        local dFlat   = (Vector3.new(stepPos.X, 0, stepPos.Z) - flatTarget).Magnitude
+        local curStepPos = Vector3.new(edgePos.X, edgeGY + BUS_HOVER, edgePos.Z)
+        local dFlat      = (Vector3.new(curStepPos.X, 0, curStepPos.Z) - flatTarget).Magnitude
 
-        for _ = 1, BUS_VOID_STEPS do
+        for stepIdx = 1, BUS_STEP_MAX do
             if not _G.AutoFull then return false end
-            local stepDist = math.min(BUS_VOID_STEP, dFlat)
-            if stepDist < 5 then break end
-            local nextPos  = stepPos + dir * stepDist
-            local groundYN = busFindLandingY(nextPos)
-            local landPos
-            if groundYN then
-                landPos = Vector3.new(nextPos.X, groundYN + BUS_HOVER, nextPos.Z)
-                landed  = true
-            else
-                landPos = Vector3.new(nextPos.X, stepPos.Y, nextPos.Z)
+
+            local stepSize = math.min(BUS_STEP_DIST, dFlat * 0.6)
+            if stepSize < 3 then break end
+
+            local nextRaw = curStepPos + dir * stepSize
+            local gY      = busFindGroundY(nextRaw, char, myBus)
+                         or busFindLandingY(nextRaw, char, myBus)
+
+            if not gY then
+                local nearPos, nearGY = findNearbyGround(curStepPos, dir, stepSize)
+                if nearPos and nearGY then
+                    nextRaw = nearPos
+                    gY      = nearGY
+                else
+                    task.wait(BUS_STEP_WAIT * 1.5)
+                    break
+                end
             end
-            targetModel:PivotTo(CFrame.new(landPos))
+
+            local landY = gY + BUS_HOVER
+            targetModel:PivotTo(CFrame.new(nextRaw.X, landY, nextRaw.Z))
             primary.AssemblyLinearVelocity  = Vector3.zero
             primary.AssemblyAngularVelocity = Vector3.zero
             smoothedLook = primary.CFrame; bg.CFrame = smoothedLook
-            task.wait(BUS_VOID_WAIT)
-            stepPos = landPos
-            dFlat   = (Vector3.new(stepPos.X, 0, stepPos.Z) - flatTarget).Magnitude
-            if landed then break end
+
+            local waitTime = BUS_STEP_WAIT + math.random(0, 8) / 100
+            task.wait(waitTime)
+
+            curStepPos = Vector3.new(nextRaw.X, landY, nextRaw.Z)
+            dFlat      = (Vector3.new(curStepPos.X, 0, curStepPos.Z) - flatTarget).Magnitude
+            if dFlat <= BUS_ARRIVE * 2 then break end
         end
 
-        if not landed then
-            -- Failed to find ground mid-void — teleport to target Y and continue
-            local safeY2 = (busFindLandingY(targetPos) or targetPos.Y) + BUS_HOVER
-            targetModel:PivotTo(CFrame.new(targetPos.X, safeY2, targetPos.Z))
-            primary.AssemblyLinearVelocity  = Vector3.zero
-            primary.AssemblyAngularVelocity = Vector3.zero
-            smoothedLook = primary.CFrame; bg.CFrame = smoothedLook
-            task.wait(BUS_VOID_WAIT)
-        end
-        task.wait(0.2)
+        task.wait(0.3)
         return true
     end
 
-    -- Main flight loop: straight line to target, ground-tracked hover
     while _G.AutoFull do
         local dt       = math.clamp(RunService.Heartbeat:Wait(), 0.005, 0.1)
         local nowClock = os.clock()
@@ -507,27 +496,34 @@ local function flyToCheckpoint(targetPos)
 
         local dirTo = toTarget / flatDist
 
-        -- Void lookahead scan every BUS_SCAN_IVTL seconds
-        if nowClock >= nextVoidScanAt then
-            nextVoidScanAt = nowClock + BUS_SCAN_IVTL
+        if nowClock >= nextVoidAt then
+            nextVoidAt = nowClock + BUS_SCAN_IVTL
             local ramp      = BUS_BRAKE_D / BUS_BRAKE_J
             local stopDist  = (curSpeed * curSpeed) / (2 * BUS_BRAKE_D) + curSpeed * ramp * 0.5
-            local lookAhead = math.min(math.max(150, stopDist + BUS_VOID_MARGIN), 1000, flatDist)
+            local lookAhead = math.min(math.max(100, stopDist + BUS_VOID_MARGIN), 800, flatDist)
             local voidAt    = nil
             for dv = BUS_SCAN_STEP, lookAhead, BUS_SCAN_STEP do
-                if not busHasGroundAt(pos + dirTo * dv) then voidAt = dv; break end
+                if not busHasGroundAt(pos + dirTo * dv, char, myBus) then
+                    voidAt = dv; break
+                end
             end
             if voidAt then
                 if not crossVoid(pos, dirTo, voidAt) then break end
                 curSpeed = 0; curDecel = 0; minDist = math.huge
-                nextVoidScanAt = os.clock() + 0.3
+                nextVoidAt = os.clock() + 0.4
                 continue
             end
         end
 
-        -- Speed: accelerate to cruise, brake as target closes
-        local cap     = math.max(busBrakeSpeedCap(flatDist - 1), 4)
-        local desired = math.min(maxSpd, cap)
+        if nowClock >= nextJitterAt then
+            jitterMul    = 1 + (math.random(-4, 4) / 100)
+            nextJitterAt = nowClock + BUS_JITTER_INT + math.random(0, 10) / 10
+        end
+
+        local cruise  = math.min(maxSpd * jitterMul, BUS_MAX_SPEED)
+        local cap     = math.max(busBrakeSpeedCap(flatDist - 1), BUS_MIN_SPEED)
+        local desired = math.min(cruise, cap)
+
         if desired >= curSpeed then
             curDecel = 0
             curSpeed = math.min(curSpeed + BUS_ACCEL * dt, desired)
@@ -538,9 +534,9 @@ local function flyToCheckpoint(targetPos)
 
         moveDir     = dirTo
         local velH  = moveDir * curSpeed
-        local gY    = busFindGroundY(pos)
+        local gY    = busFindGroundY(pos, char, myBus)
         local hoverY= gY and (gY + BUS_HOVER) or pos.Y
-        local yVel  = math.clamp((hoverY - pos.Y) * 4, -30, 30)
+        local yVel  = math.clamp((hoverY - pos.Y) * 5, -28, 28)
         bv.Velocity = Vector3.new(velH.X, yVel, velH.Z)
 
         if curSpeed > 1 then
@@ -550,15 +546,13 @@ local function flyToCheckpoint(targetPos)
         end
     end
 
-    -- Stop all movers
     noclipConn:Disconnect()
     if bv.Parent then bv.Velocity = Vector3.zero end
     primary.AssemblyLinearVelocity  = Vector3.zero
     primary.AssemblyAngularVelocity = Vector3.zero
 
-    -- Ground-land at target: raycast actual surface, sit BUS_LAND studs above it
     if reached then
-        local gY    = busFindGroundY(targetPos)
+        local gY    = busFindGroundY(targetPos, char, myBus)
         local snapY = gY and (gY + BUS_LAND) or targetPos.Y
         targetModel:PivotTo(CFrame.new(targetPos.X, snapY, targetPos.Z))
         primary.AssemblyLinearVelocity  = Vector3.zero
@@ -573,9 +567,6 @@ local function flyToCheckpoint(targetPos)
     return reached
 end
 
--- ── continuous building noclip while AutoFull ──────────────────────────────
---   Runs independent of flyToCheckpoint; keeps bus + char non-colliding
---   against world geometry at all times during autofarm.
 RunService.Heartbeat:Connect(function()
     if not _G.AutoFull then return end
     pcall(function()
@@ -594,18 +585,15 @@ RunService.Heartbeat:Connect(function()
     end)
 end)
 
--- ── moveTo: fly straight → ground land → hard snap to checkpoint CFrame ───
 local function moveTo(targetPart)
     if not targetPart then return end
     unlockVehicle()
 
-    -- Flight: straight line, void-aware, ground-tracked
     local targetPos = targetPart.Position + Vector3.new(0, 3, 0)
     flyToCheckpoint(targetPos)
 
     if not _G.AutoFull then return end
 
-    -- Resolve vehicle model after flight (character may have reloaded)
     local char = LP.Character
     local hum  = char and char:FindFirstChildOfClass("Humanoid")
     local targetModel = char
@@ -616,7 +604,6 @@ local function moveTo(targetPart)
     local rootPart = targetModel and (targetModel.PrimaryPart or targetModel:FindFirstChildWhichIsA("BasePart"))
     if not rootPart then return end
 
-    -- Hard snap to checkpoint CFrame (skipped while zone-dwell is active)
     if not isWaitingInZone then
         targetModel:PivotTo(targetPart.CFrame + Vector3.new(0, 3, 0))
         task.wait(0.1)
@@ -628,7 +615,6 @@ local function moveTo(targetPart)
     lockedRootPart = rootPart
 end
 
--- ── bus list ───────────────────────────────────────────────────────────────
 for _, car in pairs(OwnedCarsFolder:GetChildren()) do
     local carID   = car.Name
     local carInfo = CarData and CarData.CarData_Cars and CarData.CarData_Cars[carID]
@@ -645,19 +631,15 @@ if ClientData and ClientData.CarData_Cars then
     table.sort(CarListData)
 end
 
--- ── TP locations ───────────────────────────────────────────────────────────
 local TP_Locations = {
     ["Dealership"]    = CFrame.new(19830.625,  266.913116,  -27910.4844,
                          0.999847949, 0, 0.017436387, 0, 1, 0, -0.017436387, 0, 0.999847949),
     ["Modifikasi"]    = CFrame.new(12035.499,  -21.3362789,  12740.0605,
-                        -0.573599219, 0, 0.81913656,  0, 1, 0, -0.81913656,  0, -0.573599219),
+                        -0.573599219, 0, 0.81913656, 0, 1, 0, -0.81913656, 0, -0.573599219),
     ["Teleport City"] = CFrame.new(21795.2461, 292.439026,  -40055.918,
                          0.707134247, 0, -0.707079291, 0, 1, 0, 0.707079291, 0, 0.707134247),
 }
 
--- ══════════════════════════════════════════════════════════════════════════
--- ROUTE FETCH + SORT
--- ══════════════════════════════════════════════════════════════════════════
 local function buildLabelForKey(key)
     local info = RouteData[key]
     if not info then return key end
@@ -700,9 +682,6 @@ end
 
 fetchRoutes()
 
--- ══════════════════════════════════════════════════════════════════════════
--- PREPARE VEHICLE
--- ══════════════════════════════════════════════════════════════════════════
 local function prepareVehicle()
     Remotes.SpawnCar:FireServer(_G.SelectedBus)
     task.wait(2)
@@ -735,7 +714,6 @@ local function prepareVehicle()
     end
 end
 
--- ── getPart helper ─────────────────────────────────────────────────────────
 local function getPart(name, folderName)
     local folder = workspace:WaitForChild(folderName, 5)
     if not folder then return nil end
@@ -747,9 +725,6 @@ local function getPart(name, folderName)
     return part
 end
 
--- ══════════════════════════════════════════════════════════════════════════
--- START JOB
--- ══════════════════════════════════════════════════════════════════════════
 local function startJob()
     if jobStarted then return end
     if SelectedRouteKey == "" then SetStatus("No route selected."); return end
@@ -773,9 +748,6 @@ local function startJob()
     end
 end
 
--- ══════════════════════════════════════════════════════════════════════════
--- CYCLE RESET
--- ══════════════════════════════════════════════════════════════════════════
 local function doCycleReset()
     if isCycleResetting then return end
     isCycleResetting   = true
@@ -802,7 +774,6 @@ local function doCycleReset()
     startJob()
 end
 
--- ── detect income → trigger cycle reset ───────────────────────────────────
 StatsFolder.Uang:GetPropertyChangedSignal("Value"):Connect(function()
     local newMoney = StatsFolder.Uang.Value
     if newMoney > lastMoney then
@@ -827,9 +798,6 @@ StatsFolder.Uang:GetPropertyChangedSignal("Value"):Connect(function()
     lastMoney = newMoney
 end)
 
--- ══════════════════════════════════════════════════════════════════════════
--- CHECKPOINT RECOVERY MONITOR
--- ══════════════════════════════════════════════════════════════════════════
 task.spawn(function()
     while task.wait(0.5) do
         if not _G.AutoFull or isRecovering or isCycleResetting then continue end
@@ -849,7 +817,7 @@ task.spawn(function()
         end)
         if detected then
             isRecovering = true
-            SetStatus("Off-track — recovering to checkpoint...")
+            SetStatus("Off-track — recovering...")
             local part = getPart(lastCheckpointName, lastCheckpointFolder)
             if part then moveTo(part) end
             task.wait(1)
@@ -859,9 +827,6 @@ task.spawn(function()
     end
 end)
 
--- ══════════════════════════════════════════════════════════════════════════
--- BusJobUpdate handler
--- ══════════════════════════════════════════════════════════════════════════
 Remotes:WaitForChild("BusJobUpdate").OnClientEvent:Connect(function(action, data)
     if not _G.AutoFull then return end
 
@@ -925,9 +890,6 @@ Remotes:WaitForChild("BusJobUpdate").OnClientEvent:Connect(function(action, data
     end
 end)
 
--- ══════════════════════════════════════════════════════════════════════════
--- WEBHOOK
--- ══════════════════════════════════════════════════════════════════════════
 local function getAvatar()
     return "https://www.roblox.com/headshot-thumbnail/image?userId="
         .. LP.UserId .. "&width=420&height=420&format=png"
@@ -965,9 +927,6 @@ local function sendWebhook(income)
     end
 end
 
--- ══════════════════════════════════════════════════════════════════════════
--- STATS LOOP
--- ══════════════════════════════════════════════════════════════════════════
 task.spawn(function()
     while task.wait(1) do
         if UangLabel then
@@ -988,9 +947,6 @@ task.spawn(function()
     end
 end)
 
--- ══════════════════════════════════════════════════════════════════════════
--- UI — MAIN TAB
--- ══════════════════════════════════════════════════════════════════════════
 local MainTab = Window:CreateTab("Main Farm", "play")
 MainTab:CreateSection("Autofarm Bus")
 
@@ -1022,8 +978,8 @@ MainTab:CreateToggle({
 
 MainTab:CreateSlider({
     Name         = "Move Speed (studs/s)",
-    Range        = { 50, 500 },
-    Increment    = 10,
+    Range        = { 20, 200 },
+    Increment    = 5,
     CurrentValue = TWEEN_SPEED,
     Flag         = "TweenSpeed",
     Callback     = function(Value) TWEEN_SPEED = Value end,
@@ -1079,9 +1035,6 @@ MainTab:CreateToggle({
     end,
 })
 
--- ══════════════════════════════════════════════════════════════════════════
--- UI — ROUTE TAB
--- ══════════════════════════════════════════════════════════════════════════
 local RouteTab = Window:CreateTab("Routes", "map-pin")
 RouteTab:CreateSection("Select Bus Route")
 RouteTab:CreateParagraph({
@@ -1156,9 +1109,6 @@ RouteTab:CreateButton({
     end,
 })
 
--- ══════════════════════════════════════════════════════════════════════════
--- UI — CONFIGURATION TAB
--- ══════════════════════════════════════════════════════════════════════════
 local ConfigTab = Window:CreateTab("Configuration", "settings")
 ConfigTab:CreateSection("Select Vehicle")
 
@@ -1208,9 +1158,6 @@ ConfigTab:CreateToggle({
     end,
 })
 
--- ══════════════════════════════════════════════════════════════════════════
--- UI — SAFETY TAB
--- ══════════════════════════════════════════════════════════════════════════
 local SafetyTab = Window:CreateTab("Safety", "shield")
 SafetyTab:CreateSection("Staff Detection")
 
@@ -1251,9 +1198,6 @@ SafetyTab:CreateButton({
     end,
 })
 
--- ══════════════════════════════════════════════════════════════════════════
--- UI — STATS TAB
--- ══════════════════════════════════════════════════════════════════════════
 local StatsTab = Window:CreateTab("Stats", "trending-up")
 StatsTab:CreateSection("Info Farm")
 StatusLabel  = StatsTab:CreateLabel("Status: Waiting",                   "clock")
@@ -1264,9 +1208,6 @@ StatsTab:CreateSection("System Info")
 FPSLabel  = StatsTab:CreateLabel("FPS: Scanning...",  "monitor")
 PingLabel = StatsTab:CreateLabel("Ping: Scanning...", "wifi")
 
--- ══════════════════════════════════════════════════════════════════════════
--- UI — MORE FEATURES TAB
--- ══════════════════════════════════════════════════════════════════════════
 local MoreTab = Window:CreateTab("More Features", "plus-circle")
 MoreTab:CreateSection("Important Features")
 
