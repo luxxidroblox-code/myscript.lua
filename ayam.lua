@@ -118,29 +118,16 @@ end
 
 UnHeartBeat()
 
-local function stripModel(model)
-    if not model then return end
-    for _, p in ipairs(model:GetDescendants()) do
-        if p:IsA("BasePart") then p.CanCollide = false end
-    end
-end
-
 local function anchorModel(model, state)
     if not model then return end
     for _, p in ipairs(model:GetDescendants()) do
         if p:IsA("BasePart") then
             p.Anchored = state
-            if state then
-                p.AssemblyLinearVelocity  = Vector3.zero
-                p.AssemblyAngularVelocity = Vector3.zero
-            end
+            p.AssemblyLinearVelocity  = Vector3.zero
+            p.AssemblyAngularVelocity = Vector3.zero
         end
     end
 end
-
-local _rayParams      = RaycastParams.new()
-_rayParams.FilterType = Enum.RaycastFilterType.Exclude
-local _lastRayBuild   = 0
 
 local function getCurrentBus()
     local spawnedFolder = Workspace:FindFirstChild("SpawnedVehicles")
@@ -154,248 +141,6 @@ local function getCurrentBus()
             return veh
         end
     end
-end
-
-local function buildBlacklist()
-    local bl = {}
-    local char = LP.Character
-    if char then table.insert(bl, char) end
-    local bus = getCurrentBus()
-    if bus then table.insert(bl, bus) end
-    local am = Workspace:FindFirstChild("ActiveMissions")
-    if am then table.insert(bl, am) end
-    return bl
-end
-
-local function refreshRay(force)
-    local now = os.clock()
-    if not force and now - _lastRayBuild < 0.5 then return end
-    _lastRayBuild = now
-    _rayParams.FilterDescendantsInstances = buildBlacklist()
-end
-
-local RG_DOWN    = Vector3.new(0, -1000, 0)
-local RG_OFFSETS = {
-    Vector3.new(0, 0, 0),
-    Vector3.new(0, 0,  10), Vector3.new(0, 0, -10),
-    Vector3.new(10, 0, 0),  Vector3.new(-10, 0, 0),
-}
-
-local function findGroundY(origin)
-    refreshRay(false)
-    local highest = nil
-    for i = 1, #RG_OFFSETS do
-        local r = Workspace:Raycast(origin + RG_OFFSETS[i], RG_DOWN, _rayParams)
-        if r then if not highest or r.Position.Y > highest then highest = r.Position.Y end end
-    end
-    return highest
-end
-
-local function hasGroundAt(origin)
-    refreshRay(false)
-    for i = 1, #RG_OFFSETS do
-        if Workspace:Raycast(origin + RG_OFFSETS[i], RG_DOWN, _rayParams) then return true end
-    end
-    return false
-end
-
-local function findLandingY(origin)
-    refreshRay(false)
-    local start = Vector3.new(origin.X, origin.Y + 1000, origin.Z)
-    local r = Workspace:Raycast(start, Vector3.new(0, -5000, 0), _rayParams)
-    return r and r.Position.Y or nil
-end
-
-local function brakeCap(distToStop)
-    if distToStop <= 0 then return 0 end
-    local a  = 60 * 0.75
-    local r  = 60 / 80
-    local ar = a * r
-    local v  = (-ar + math.sqrt(ar * ar + 8 * a * distToStop)) / 2
-    return math.max(v, 0)
-end
-
-local function pivotKeepYaw(model, position)
-    local _, yaw, _ = model:GetPivot():ToOrientation()
-    model:PivotTo(CFrame.new(position) * CFrame.Angles(0, yaw, 0))
-end
-
-local function vehicleFlyTo(car, targetCFrame, speed)
-    if not car then return end
-    local root = car.PrimaryPart or car:FindFirstChild("DriveSeat")
-    if not root then return end
-
-    anchorModel(car, false)
-    refreshRay(true)
-
-    local targetPos    = targetCFrame.Position
-    local flySpeed     = speed or TWEEN_SPEED
-    local curSpeed     = 0
-    local moveDir      = Vector3.zero
-    local smoothedLook = car:GetPivot()
-    local curDecel     = 0
-    local jitterMul    = 1
-    local nextJitterAt   = 0
-    local nextVoidScanAt = 0
-    local minDist        = math.huge
-    local reached        = false
-    local flatTarget     = Vector3.new(targetPos.X, 0, targetPos.Z)
-
-    local noclipConn = RunService.Stepped:Connect(function()
-        for _, v in ipairs(car:GetDescendants()) do
-            if v:IsA("BasePart") then v.CanCollide = false end
-        end
-        local char = LP.Character
-        if char then
-            for _, v in ipairs(char:GetDescendants()) do
-                if v:IsA("BasePart") then v.CanCollide = false end
-            end
-        end
-    end)
-
-    local BG = Instance.new("BodyGyro")
-    BG.P         = 9e4
-    BG.MaxTorque = Vector3.new(9e9, 9e9, 9e9)
-    BG.D         = 50
-    BG.Parent    = root
-
-    local BV = Instance.new("BodyVelocity")
-    BV.MaxForce = Vector3.new(9e9, 9e9, 9e9)
-    BV.Velocity  = Vector3.zero
-    BV.Parent    = root
-
-    local function crossVoid(startPos, dir, voidStartDist)
-        curSpeed = 0; curDecel = 0
-        BV.Velocity = Vector3.zero
-        for _, v in ipairs(car:GetDescendants()) do
-            if v:IsA("BasePart") then
-                v.AssemblyLinearVelocity  = Vector3.zero
-                v.AssemblyAngularVelocity = Vector3.zero
-            end
-        end
-        task.wait(0.3)
-        if not _G.AutoFull then return false end
-        local safePos = startPos + dir * math.max(0, voidStartDist - 20)
-        local safeY   = findGroundY(safePos) or startPos.Y
-        pivotKeepYaw(car, Vector3.new(safePos.X, safeY + 12, safePos.Z))
-        smoothedLook = car:GetPivot(); BG.CFrame = smoothedLook
-        task.wait(0.2)
-        local stepPos = Vector3.new(safePos.X, safeY + 12, safePos.Z)
-        local landed  = false
-        local dFlat   = (Vector3.new(stepPos.X, 0, stepPos.Z) - flatTarget).Magnitude
-        for _ = 1, 40 do
-            if not _G.AutoFull then return false end
-            local stepDist = math.min(300, dFlat)
-            if stepDist < 5 then break end
-            local nextPos  = stepPos + dir * stepDist
-            local groundYN = findLandingY(nextPos)
-            local landPos
-            if groundYN then
-                landPos = Vector3.new(nextPos.X, groundYN + 12, nextPos.Z)
-                landed  = true
-            else
-                landPos = Vector3.new(nextPos.X, stepPos.Y, nextPos.Z)
-            end
-            pivotKeepYaw(car, landPos)
-            smoothedLook = car:GetPivot(); BG.CFrame = smoothedLook
-            task.wait(0.1)
-            stepPos = landPos
-            dFlat   = (Vector3.new(stepPos.X, 0, stepPos.Z) - flatTarget).Magnitude
-            if landed then break end
-        end
-        if not landed then
-            local safeY2 = (findLandingY(targetPos) or targetPos.Y) + 12
-            pivotKeepYaw(car, Vector3.new(targetPos.X, safeY2, targetPos.Z))
-            smoothedLook = car:GetPivot(); BG.CFrame = smoothedLook
-            task.wait(0.1)
-        end
-        task.wait(0.2)
-        return true
-    end
-
-    while _G.AutoFull do
-        local dt       = math.clamp(RunService.Heartbeat:Wait(), 0.005, 0.1)
-        local nowClock = os.clock()
-        if not BV.Parent or not BG.Parent then break end
-        local pos      = root.Position
-        local flatPos  = Vector3.new(pos.X, 0, pos.Z)
-        local toTarget = flatTarget - flatPos
-        local flatDist = toTarget.Magnitude
-        if flatDist < minDist then minDist = flatDist end
-        local passed = (minDist < 20) and (flatDist > minDist + 3)
-        if flatDist <= 5 or passed then reached = true; break end
-        local dirTo = toTarget / flatDist
-
-        if nowClock >= nextVoidScanAt then
-            nextVoidScanAt = nowClock + 0.12
-            local ramp      = 60 / 80
-            local stopDist  = (curSpeed * curSpeed) / (2 * 60) + curSpeed * ramp * 0.5
-            local lookAhead = math.min(math.max(150, stopDist + 150), 1000, flatDist)
-            local voidAt    = nil
-            for dv = 50, lookAhead, 50 do
-                if not hasGroundAt(pos + dirTo * dv) then voidAt = dv; break end
-            end
-            if voidAt then
-                if not crossVoid(pos, dirTo, voidAt) then break end
-                curSpeed = 0; curDecel = 0; minDist = math.huge
-                nextVoidScanAt = os.clock() + 0.3
-                continue
-            end
-        end
-
-        if nowClock >= nextJitterAt then
-            jitterMul    = 1 + (math.random(-5, 5) / 100)
-            nextJitterAt = nowClock + 1.5
-        end
-
-        local cruise  = math.min(flySpeed * jitterMul, 230)
-        local cap     = math.max(brakeCap(flatDist - 1), 6)
-        local desired = math.min(cruise, cap)
-        if desired >= curSpeed then
-            curDecel = 0
-            curSpeed = math.min(curSpeed + 90 * dt, desired)
-        else
-            curDecel = math.min(curDecel + 80 * dt, 60)
-            curSpeed = math.max(curSpeed - curDecel * dt, desired)
-            if curSpeed > cap * 1.12 then curSpeed = cap * 1.12 end
-        end
-
-        moveDir = dirTo
-        local velH   = moveDir * curSpeed
-        local gY     = findGroundY(pos)
-        local hoverY = gY and (gY + 12) or pos.Y
-        local yVel   = math.clamp((hoverY - pos.Y) * 4, -25, 25)
-        BV.Velocity  = Vector3.new(velH.X, yVel, velH.Z)
-        if curSpeed > 1 then
-            local wantLook = CFrame.lookAt(pos, pos + Vector3.new(velH.X, 0, velH.Z))
-            smoothedLook   = smoothedLook:Lerp(wantLook, 0.12)
-            BG.CFrame      = smoothedLook
-        end
-    end
-
-    BV.Velocity = Vector3.zero
-    for _, v in ipairs(car:GetDescendants()) do
-        if v:IsA("BasePart") then
-            v.AssemblyLinearVelocity  = Vector3.zero
-            v.AssemblyAngularVelocity = Vector3.zero
-        end
-    end
-
-    BG:Destroy()
-    BV:Destroy()
-    noclipConn:Disconnect()
-
-    for _, v in ipairs(car:GetDescendants()) do
-        if v:IsA("BasePart") then v.CanCollide = true end
-    end
-    local char = LP.Character
-    if char then
-        for _, v in ipairs(char:GetDescendants()) do
-            if v:IsA("BasePart") then v.CanCollide = true end
-        end
-    end
-
-    anchorModel(car, true)
 end
 
 for _, c in getconnections(LP.Idled) do
@@ -568,7 +313,7 @@ local function prepareVehicle()
     local spawnedFolder = Workspace:FindFirstChild("SpawnedVehicles")
     if not spawnedFolder then return end
 
-    local bus = nil
+    local bus     = nil
     local deadline = tick() + 6
     while tick() < deadline and not bus do
         task.wait(0.2)
@@ -625,13 +370,63 @@ local function moveTo(targetPart)
     local hum  = char:FindFirstChildOfClass("Humanoid")
     local bus  = getCurrentBus()
 
-    if bus and hum and hum.SeatPart then
-        vehicleFlyTo(bus, targetPart.CFrame + Vector3.new(0, 3, 0), TWEEN_SPEED)
+    local targetCF = targetPart.CFrame + Vector3.new(0, 3, 0)
+
+    if bus then
+        anchorModel(bus, true)
+
+        local startCF   = bus:GetPivot()
+        local distance  = (targetCF.Position - startCF.Position).Magnitude
+        local duration  = math.max(distance / TWEEN_SPEED, 0.1)
+        local elapsed   = 0
+
+        local noclipConn = RunService.Stepped:Connect(function()
+            for _, p in ipairs(bus:GetDescendants()) do
+                if p:IsA("BasePart") then
+                    p.CanCollide              = false
+                    p.AssemblyLinearVelocity  = Vector3.zero
+                    p.AssemblyAngularVelocity = Vector3.zero
+                end
+            end
+            for _, p in ipairs(char:GetDescendants()) do
+                if p:IsA("BasePart") then p.CanCollide = false end
+            end
+        end)
+
+        while elapsed < duration do
+            if not _G.AutoFull then break end
+            local dt = RunService.Heartbeat:Wait()
+            elapsed  = elapsed + dt
+            local alpha = math.min(elapsed / duration, 1)
+            bus:PivotTo(startCF:Lerp(targetCF, alpha))
+        end
+
+        bus:PivotTo(targetCF)
+        noclipConn:Disconnect()
+
+        for _, p in ipairs(bus:GetDescendants()) do
+            if p:IsA("BasePart") then p.CanCollide = true end
+        end
+        for _, p in ipairs(char:GetDescendants()) do
+            if p:IsA("BasePart") then p.CanCollide = true end
+        end
+
+        task.wait(0.5)
+        anchorModel(bus, true)
+
+        local root = char:FindFirstChild("HumanoidRootPart")
+        local seat = bus:FindFirstChild("DriveSeat", true)
+        if root and seat then
+            root.CFrame = seat.CFrame + Vector3.new(0, 2, 0)
+        end
     else
         local rootPart = char:FindFirstChild("HumanoidRootPart")
         if not rootPart then return end
+
         local startCF  = rootPart.CFrame
-        local targetCF = targetPart.CFrame + Vector3.new(0, 3, 0)
+        local distance = (targetCF.Position - startCF.Position).Magnitude
+        local duration = math.max(distance / TWEEN_SPEED, 0.1)
+        local elapsed  = 0
 
         rootPart.Anchored = true
 
@@ -644,10 +439,6 @@ local function moveTo(targetPart)
                 end
             end
         end)
-
-        local distance = (targetCF.Position - startCF.Position).Magnitude
-        local duration = math.max(distance / TWEEN_SPEED, 0.1)
-        local elapsed  = 0
 
         while elapsed < duration do
             if not _G.AutoFull then break end
@@ -821,20 +612,6 @@ Remotes:WaitForChild("BusJobUpdate").OnClientEvent:Connect(function(action, data
             end
         end)
     end
-end)
-
-RunService.Heartbeat:Connect(function()
-    if not _G.AutoFull then return end
-    pcall(function()
-        local char = LP.Character
-        if char then stripModel(char) end
-        local bus = getCurrentBus()
-        if bus then
-            for _, p in ipairs(bus:GetDescendants()) do
-                if p:IsA("BasePart") then p.CanCollide = false end
-            end
-        end
-    end)
 end)
 
 task.spawn(function()
