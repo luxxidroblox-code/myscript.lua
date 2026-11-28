@@ -473,6 +473,28 @@ local function moveTo(targetPart)
     local rootPart = targetModel and (targetModel.PrimaryPart or targetModel:FindFirstChildWhichIsA("BasePart"))
     if not rootPart then return end
 
+    if not isWaitingInZone then
+        pcall(function()
+            for _, p in ipairs(targetModel:GetDescendants()) do
+                if p:IsA("BasePart") then
+                    p.Anchored               = true
+                    p.AssemblyLinearVelocity  = Vector3.zero
+                    p.AssemblyAngularVelocity = Vector3.zero
+                end
+            end
+        end)
+        targetModel:PivotTo(targetPart.CFrame + Vector3.new(0, 3, 0))
+        pcall(function()
+            for _, p in ipairs(targetModel:GetDescendants()) do
+                if p:IsA("BasePart") then
+                    p.Anchored               = false
+                    p.AssemblyLinearVelocity  = Vector3.zero
+                    p.AssemblyAngularVelocity = Vector3.zero
+                end
+            end
+        end)
+    end
+
     task.wait(2)
     if rootPart and rootPart.Parent then
         rootPart.Anchored               = true
