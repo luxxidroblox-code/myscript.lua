@@ -318,6 +318,8 @@ local function busGetMovers(primary)
     return bv, bg
 end
 
+local isFlying = false
+
 local function flyToCheckpoint(targetPos)
     local char = LP.Character or LP.CharacterAdded:Wait()
     local hum  = char:FindFirstChildOfClass("Humanoid")
@@ -341,8 +343,15 @@ local function flyToCheckpoint(targetPos)
         targetModel:PivotTo(CFrame.new(targetPos))
         primary.AssemblyLinearVelocity  = Vector3.zero
         primary.AssemblyAngularVelocity = Vector3.zero
+        pcall(function()
+            for _, p in ipairs(targetModel:GetDescendants()) do
+                if p:IsA("BasePart") then p.CanCollide = true end
+            end
+        end)
         return true
     end
+
+    isFlying = true
 
     local noclipConn = RunService.Heartbeat:Connect(function()
         pcall(function()
@@ -417,6 +426,7 @@ local function flyToCheckpoint(targetPos)
     end
 
     noclipConn:Disconnect()
+    isFlying = false
     if bv.Parent then bv.Velocity = Vector3.zero end
     primary.AssemblyLinearVelocity  = Vector3.zero
     primary.AssemblyAngularVelocity = Vector3.zero
@@ -427,6 +437,11 @@ local function flyToCheckpoint(targetPos)
         targetModel:PivotTo(CFrame.new(targetPos.X, snapY, targetPos.Z))
         primary.AssemblyLinearVelocity  = Vector3.zero
         primary.AssemblyAngularVelocity = Vector3.zero
+        pcall(function()
+            for _, p in ipairs(targetModel:GetDescendants()) do
+                if p:IsA("BasePart") then p.CanCollide = true end
+            end
+        end)
     end
 
     local cleanBV = primary:FindFirstChild("BUS_BV")
@@ -438,7 +453,7 @@ local function flyToCheckpoint(targetPos)
 end
 
 RunService.Heartbeat:Connect(function()
-    if not _G.AutoFull then return end
+    if not _G.AutoFull or not isFlying then return end
     pcall(function()
         local char = LP.Character
         if char then
