@@ -53,6 +53,7 @@ local isWebhookRunning     = false
 local busOptions           = {}
 local isCycleResetting     = false
 local lockedRootPart       = nil
+local isMovingToCheckpoint = false
 
 local lastCheckpointName   = ""
 local lastCheckpointFolder = "Checkpoints"
@@ -207,6 +208,36 @@ local function SetStatus(text)
     if StatusLabel then StatusLabel:Set("Status: " .. text) end
 end
 
+local function zeroVelocity(model)
+    if not model then return end
+    pcall(function()
+        for _, p in ipairs(model:GetDescendants()) do
+            if p:IsA("BasePart") then
+                p.AssemblyLinearVelocity  = Vector3.zero
+                p.AssemblyAngularVelocity = Vector3.zero
+            end
+        end
+    end)
+end
+
+local function setAnchored(model, state)
+    if not model then return end
+    pcall(function()
+        for _, p in ipairs(model:GetDescendants()) do
+            if p:IsA("BasePart") then p.Anchored = state end
+        end
+    end)
+end
+
+local function setCollision(model, state)
+    if not model then return end
+    pcall(function()
+        for _, p in ipairs(model:GetDescendants()) do
+            if p:IsA("BasePart") then p.CanCollide = state end
+        end
+    end)
+end
+
 local function unlockVehicle()
     if lockedRootPart and lockedRootPart.Parent then
         lockedRootPart.Anchored               = false
@@ -330,13 +361,8 @@ local function flyToCheckpoint(targetPos)
     local flatNow    = Vector3.new(primary.Position.X, 0, primary.Position.Z)
 
     if (flatNow - flatTarget).Magnitude <= BUS_ARRIVE then
-        primary.AssemblyLinearVelocity  = Vector3.zero
-        primary.AssemblyAngularVelocity = Vector3.zero
-        pcall(function()
-            for _, p in ipairs(targetModel:GetDescendants()) do
-                if p:IsA("BasePart") then p.CanCollide = true end
-            end
-        end)
+        zeroVelocity(targetModel)
+        setCollision(targetModel, true)
         return true
     end
 
@@ -361,8 +387,7 @@ local function flyToCheckpoint(targetPos)
     local bv, bg = busGetMovers(primary)
     bv.MaxForce  = Vector3.new(1e9, 1e9, 1e9)
     bv.Velocity  = Vector3.zero
-    primary.AssemblyLinearVelocity  = Vector3.zero
-    primary.AssemblyAngularVelocity = Vector3.zero
+    zeroVelocity(targetModel)
     bg.CFrame    = primary.CFrame
 
     local curSpeed       = 0
@@ -416,22 +441,18 @@ local function flyToCheckpoint(targetPos)
 
     noclipConn:Disconnect()
     isFlying = false
+
     if bv.Parent then bv.Velocity = Vector3.zero end
-    primary.AssemblyLinearVelocity  = Vector3.zero
-    primary.AssemblyAngularVelocity = Vector3.zero
-
-    if reached then
-        pcall(function()
-            for _, p in ipairs(targetModel:GetDescendants()) do
-                if p:IsA("BasePart") then p.CanCollide = true end
-            end
-        end)
-    end
-
     local cleanBV = primary:FindFirstChild("BUS_BV")
     local cleanBG = primary:FindFirstChild("BUS_BG")
     if cleanBV then cleanBV:Destroy() end
     if cleanBG then cleanBG:Destroy() end
+
+    zeroVelocity(targetModel)
+
+    if reached then
+        setCollision(targetModel, true)
+    end
 
     return reached
 end
@@ -454,54 +475,80 @@ RunService.Heartbeat:Connect(function()
     end)
 end)
 
-local function moveTo(targetPart)
-    if not targetPart then return end
-    unlockVehicle()
-
-    local targetPos = targetPart.Position + Vector3.new(0, 3, 0)
-    flyToCheckpoint(targetPos)
-
-    if not _G.AutoFull then return end
-
+local function getActiveModel()
     local char = LP.Character
-    local hum  = char and char:FindFirstChildOfClass("Humanoid")
+    if not char then return nil, nil end
+    local hum = char:FindFirstChildOfClass("Humanoid")
     local targetModel = char
     if hum and hum.SeatPart then
         local veh = hum.SeatPart:FindFirstAncestorOfClass("Model")
         if veh then targetModel = veh end
     end
-    local rootPart = targetModel and (targetModel.PrimaryPart or targetModel:FindFirstChildWhichIsA("BasePart"))
-    if not rootPart then return end
+    local rootPart = targetModel.PrimaryPart or targetModel:FindFirstChildWhichIsA("BasePart")
+    return targetModel, rootPart
+end
 
-    if not isWaitingInZone then
-        pcall(function()
-            for _, p in ipairs(targetModel:GetDescendants()) do
-                if p:IsA("BasePart") then
-                    p.Anchored               = true
-                    p.AssemblyLinearVelocity  = Vector3.zero
-                    p.AssemblyAngularVelocity = Vector3.zero
-                end
-            end
-        end)
-        targetModel:PivotTo(targetPart.CFrame + Vector3.new(0, 3, 0))
-        pcall(function()
-            for _, p in ipairs(targetModel:GetDescendants()) do
-                if p:IsA("BasePart") then
-                    p.Anchored               = false
-                    p.AssemblyLinearVelocity  = Vector3.zero
-                    p.AssemblyAngularVelocity = Vector3.zero
-                end
-            end
-        end)
+local function snapToCheckpoint(targetCFrame)
+    local targetModel, rootPart = getActiveModel()
+    if not targetModel or not rootPart then return end
+
+    setAnchored(targetModel, true)
+    zeroVelocity(targetModel)
+    task.wait()
+
+    local snapCF = targetCFrame + Vector3.new(0, 3, 0)
+    targetModel:PivotTo(snapCF)
+    task.wait()
+
+    zeroVelocity(targetModel)
+    setAnchored(targetModel, false)
+    zeroVelocity(targetModel)
+end
+
+local function moveTo(targetPart)
+    if not targetPart then return end
+    unlockVehicle()
+
+    isMovingToCheckpoint = true
+
+    local targetPos = targetPart.Position + Vector3.new(0, 3, 0)
+    local reached   = flyToCheckpoint(targetPos)
+
+    if not _G.AutoFull then
+        isMovingToCheckpoint = false
+        return
     end
 
-    task.wait(2)
+    local targetModel, rootPart = getActiveModel()
+    if not targetModel or not rootPart then
+        isMovingToCheckpoint = false
+        return
+    end
+
+    setAnchored(targetModel, true)
+    zeroVelocity(targetModel)
+    task.wait()
+
+    if not isWaitingInZone then
+        targetModel:PivotTo(targetPart.CFrame + Vector3.new(0, 3, 0))
+        task.wait()
+        zeroVelocity(targetModel)
+    end
+
+    setAnchored(targetModel, false)
+    zeroVelocity(targetModel)
+
+    task.wait(1)
+
     if rootPart and rootPart.Parent then
         rootPart.Anchored               = true
         rootPart.AssemblyLinearVelocity  = Vector3.zero
         rootPart.AssemblyAngularVelocity = Vector3.zero
         lockedRootPart = rootPart
     end
+
+    task.wait(0.5)
+    isMovingToCheckpoint = false
 end
 
 for _, car in pairs(OwnedCarsFolder:GetChildren()) do
@@ -606,11 +653,7 @@ local function prepareVehicle()
     task.wait(1)
     local seatedBus = GetMyBus()
     if seatedBus then
-        local primary = seatedBus.PrimaryPart or seatedBus:FindFirstChildWhichIsA("BasePart")
-        if primary then
-            primary.AssemblyLinearVelocity  = Vector3.zero
-            primary.AssemblyAngularVelocity = Vector3.zero
-        end
+        zeroVelocity(seatedBus)
     end
 end
 
@@ -700,7 +743,7 @@ end)
 
 task.spawn(function()
     while task.wait(0.5) do
-        if not _G.AutoFull or isRecovering or isCycleResetting then continue end
+        if not _G.AutoFull or isRecovering or isCycleResetting or isMovingToCheckpoint then continue end
         if lastCheckpointName == "" then continue end
         local detected = false
         pcall(function()
@@ -719,8 +762,12 @@ task.spawn(function()
             isRecovering = true
             SetStatus("Off-track — recovering to checkpoint...")
             local part = getPart(lastCheckpointName, lastCheckpointFolder)
-            if part then moveTo(part) end
-            task.wait(1)
+            if part then
+                isMovingToCheckpoint = true
+                moveTo(part)
+                isMovingToCheckpoint = false
+            end
+            task.wait(1.5)
             isRecovering = false
             SetStatus("Recovered — continuing...")
         end
@@ -861,16 +908,18 @@ MainTab:CreateToggle({
     Callback     = function(Value)
         _G.AutoFull = Value
         if Value then
-            isWaitingInZone  = false
-            jobStarted       = false
-            isCycleResetting = false
+            isWaitingInZone      = false
+            jobStarted           = false
+            isCycleResetting     = false
+            isMovingToCheckpoint = false
             task.spawn(startJob)
         else
             unlockVehicle()
-            isWaitingInZone    = false
-            jobStarted         = false
-            isCycleResetting   = false
-            lastCheckpointName = ""
+            isWaitingInZone      = false
+            jobStarted           = false
+            isCycleResetting     = false
+            isMovingToCheckpoint = false
+            lastCheckpointName   = ""
             SetStatus("Idle")
         end
     end,
