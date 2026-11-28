@@ -479,9 +479,6 @@ local function moveTo(targetPart)
         task.wait(0.1)
     end
 
-    rootPart.Anchored               = false
-    rootPart.AssemblyLinearVelocity  = Vector3.zero
-    rootPart.AssemblyAngularVelocity = Vector3.zero
     task.wait(2)
     if rootPart and rootPart.Parent then
         rootPart.Anchored               = true
@@ -579,13 +576,6 @@ local function prepareVehicle()
     end
     if not bus then return end
 
-    local spawnPrimary = bus.PrimaryPart or bus:FindFirstChildWhichIsA("BasePart")
-    if spawnPrimary then
-        spawnPrimary.Anchored               = true
-        spawnPrimary.AssemblyLinearVelocity  = Vector3.zero
-        spawnPrimary.AssemblyAngularVelocity = Vector3.zero
-    end
-
     local seat = bus:FindFirstChild("DriveSeat", true)
     if seat then
         local char = LP.Character or LP.CharacterAdded:Wait()
@@ -597,12 +587,11 @@ local function prepareVehicle()
         if prompt and fireproximityprompt then fireproximityprompt(prompt) end
     end
 
-    task.wait(0.5)
-    local spawnedBus = GetMyBus()
-    if spawnedBus then
-        local primary = spawnedBus.PrimaryPart or spawnedBus:FindFirstChildWhichIsA("BasePart")
+    task.wait(1)
+    local seatedBus = GetMyBus()
+    if seatedBus then
+        local primary = seatedBus.PrimaryPart or seatedBus:FindFirstChildWhichIsA("BasePart")
         if primary then
-            primary.Anchored               = true
             primary.AssemblyLinearVelocity  = Vector3.zero
             primary.AssemblyAngularVelocity = Vector3.zero
         end
