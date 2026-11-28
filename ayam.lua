@@ -233,9 +233,6 @@ end
 
 local BUS_MAX_SPEED   = 450
 local BUS_HOVER       = 8
-local BUS_LAND        = 2
-local BUS_RAY_ABOVE   = 1000
-local BUS_RAY_LEN     = 5000
 local BUS_ACCEL       = 150
 local BUS_BRAKE_D     = 100
 local BUS_BRAKE_P     = 0.75
@@ -278,13 +275,6 @@ local function busFindGroundY(origin)
         if r and (not highest or r.Position.Y > highest) then highest = r.Position.Y end
     end
     return highest
-end
-
-local function busFindLandingY(origin)
-    busRefreshRay(false)
-    local start = Vector3.new(origin.X, origin.Y + BUS_RAY_ABOVE, origin.Z)
-    local r = workspace:Raycast(start, Vector3.new(0, -BUS_RAY_LEN, 0), busRayParams)
-    return r and r.Position.Y or nil
 end
 
 local function busBrakeSpeedCap(d)
@@ -340,7 +330,6 @@ local function flyToCheckpoint(targetPos)
     local flatNow    = Vector3.new(primary.Position.X, 0, primary.Position.Z)
 
     if (flatNow - flatTarget).Magnitude <= BUS_ARRIVE then
-        targetModel:PivotTo(CFrame.new(targetPos))
         primary.AssemblyLinearVelocity  = Vector3.zero
         primary.AssemblyAngularVelocity = Vector3.zero
         pcall(function()
@@ -432,11 +421,6 @@ local function flyToCheckpoint(targetPos)
     primary.AssemblyAngularVelocity = Vector3.zero
 
     if reached then
-        local gY    = busFindLandingY(targetPos)
-        local snapY = gY and (gY + BUS_LAND) or targetPos.Y
-        targetModel:PivotTo(CFrame.new(targetPos.X, snapY, targetPos.Z))
-        primary.AssemblyLinearVelocity  = Vector3.zero
-        primary.AssemblyAngularVelocity = Vector3.zero
         pcall(function()
             for _, p in ipairs(targetModel:GetDescendants()) do
                 if p:IsA("BasePart") then p.CanCollide = true end
@@ -488,11 +472,6 @@ local function moveTo(targetPart)
     end
     local rootPart = targetModel and (targetModel.PrimaryPart or targetModel:FindFirstChildWhichIsA("BasePart"))
     if not rootPart then return end
-
-    if not isWaitingInZone then
-        targetModel:PivotTo(targetPart.CFrame + Vector3.new(0, 3, 0))
-        task.wait(0.1)
-    end
 
     task.wait(2)
     if rootPart and rootPart.Parent then
