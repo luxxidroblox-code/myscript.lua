@@ -1,16 +1,11 @@
--- AutoBarista-Jakarta + WindUI  |  Lua 5.1 / Roblox executor
--- WindUI: https://raw.githubusercontent.com/Footagesus/WindUI/main/dist/main.lua
-
 if not game:IsLoaded() then game.Loaded:Wait() end
 
---=====================================================================
--- 1) SERVICES & VARIABLES
---=====================================================================
-local RS         = game:GetService("ReplicatedStorage")
-local Players    = game:GetService("Players")
-local VIM        = game:GetService("VirtualInputManager")
-local RunService = game:GetService("RunService")
-local StarterGui = game:GetService("StarterGui")
+local RS           = game:GetService("ReplicatedStorage")
+local Players      = game:GetService("Players")
+local VIM          = game:GetService("VirtualInputManager")
+local RunService   = game:GetService("RunService")
+local StarterGui   = game:GetService("StarterGui")
+local TweenService = game:GetService("TweenService")
 
 local remotes   = RS:WaitForChild("NetworkContainer", 30):WaitForChild("RemoteEvents", 30)
 local JobRemote = remotes:WaitForChild("Job", 30)
@@ -41,10 +36,6 @@ _G.__baristaAuto = B
 
 local pending = {}
 local Barista  = nil
-
---=====================================================================
--- 2) HELPERS
---=====================================================================
 
 local function log(fmt, ...)
     local s = select("#", ...) > 0 and string.format(fmt, ...) or fmt
@@ -136,16 +127,35 @@ local function moveTo(pos)
     local c, root = character()
     if not root then return false end
     if (root.Position - pos).Magnitude <= 6 then return true end
-    for _ = 1, 3 do
-        c:PivotTo(CFrame.new(pos + Vector3.new(0, 3, 2)))
-        pcall(function() root.AssemblyLinearVelocity = Vector3.zero end)
-        task.wait(0.28)
-        if root.Parent and (root.Position - pos).Magnitude < 8 then
-            task.wait(SETTLE)
-            return true
+
+    local humanoid = c:FindFirstChildWhichIsA("Humanoid")
+    if not humanoid then return false end
+
+    local distance = (root.Position - pos).Magnitude
+    local speed    = math.max(humanoid.WalkSpeed, 16)
+    local duration = distance / speed
+
+    local tween = TweenService:Create(
+        root,
+        TweenInfo.new(duration, Enum.EasingStyle.Linear, Enum.EasingDirection.Out),
+        { CFrame = CFrame.new(pos + Vector3.new(0, 3, 2)) }
+    )
+
+    local done = false
+    tween.Completed:Connect(function() done = true end)
+    tween:Play()
+
+    local t0 = os.clock()
+    while not done do
+        if os.clock() - t0 > duration + 2 then
+            tween:Cancel()
+            break
         end
+        task.wait(0.1)
     end
-    return false
+
+    task.wait(SETTLE)
+    return root.Parent ~= nil and (root.Position - pos).Magnitude < 10
 end
 
 local function onShift()
@@ -288,10 +298,6 @@ local function speedUpCustomers()
     end
 end
 
---=====================================================================
--- 3) BARISTA LOOP
---=====================================================================
-
 function B.startJob()
     if onShift() then return true end
     local bar    = workspace:FindFirstChild("Barista")
@@ -303,16 +309,18 @@ function B.startJob()
     local _, root = character()
     local hrp     = mgr:FindFirstChild("HumanoidRootPart") or mgr:FindFirstChildWhichIsA("BasePart", true)
     if root and hrp and (root.Position - hrp.Position).Magnitude > 10 then
-        moveTo(hrp.Position)
+        local c = lp.Character or lp.CharacterAdded:Wait()
+        c:PivotTo(CFrame.new(hrp.Position + Vector3.new(0, 3, 2)))
+        task.wait(0.3)
     end
 
     local opened = false
-    local c = NpcDialog.OnClientEvent:Connect(function(a) if a == "Start" then opened = true end end)
+    local conn = NpcDialog.OnClientEvent:Connect(function(a) if a == "Start" then opened = true end end)
     pcall(function() prompt:InputHoldBegin() end)
     task.wait(0.2)
     pcall(function() prompt:InputHoldEnd() end)
     waitFor(function() return opened end, 5)
-    c:Disconnect()
+    conn:Disconnect()
     if not opened then return nil, "dialog tidak terbuka" end
 
     advanceDialog(12)
@@ -473,9 +481,6 @@ function B.stop()
     log("loop berhenti")
 end
 
---=====================================================================
--- 4) WIND UI
---=====================================================================
 local Wind = loadstring(game:HttpGet(
     "https://raw.githubusercontent.com/Footagesus/WindUI/main/dist/main.lua"
 ))()
@@ -493,7 +498,6 @@ local Window = Wind:CreateWindow({
     },
 })
 
----- TAB: Autofarm ----
 local FarmTab = Window:Tab({ Title = "Autofarm", Icon = "coffee" })
 
 FarmTab:Toggle({
@@ -529,7 +533,6 @@ FarmTab:Button({
     end,
 })
 
----- TAB: Settings ----
 local SettingsTab = Window:Tab({ Title = "Settings", Icon = "settings" })
 
 SettingsTab:Slider({
@@ -557,7 +560,6 @@ SettingsTab:Button({
     end,
 })
 
----- TAB: Misc ----
 local MiscTab = Window:Tab({ Title = "Misc", Icon = "music" })
 
 MiscTab:Button({
@@ -592,9 +594,6 @@ MiscTab:Button({
     end,
 })
 
---=====================================================================
--- 5) START
---=====================================================================
 setupUi()
 print("[auto] WindUI siap — aktifkan Auto Barista di tab Autofarm")
 print("[auto] B.stop() | B.status() | B.run() tersedia di console")
