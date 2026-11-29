@@ -1,10 +1,16 @@
+-- AutoBarista-Jakarta + WindUI  |  Lua 5.1 / Roblox executor
+-- WindUI: https://raw.githubusercontent.com/Footagesus/WindUI/main/dist/main.lua
+
 if not game:IsLoaded() then game.Loaded:Wait() end
 
-local RS           = game:GetService("ReplicatedStorage")
-local Players      = game:GetService("Players")
-local VIM          = game:GetService("VirtualInputManager")
-local RunService   = game:GetService("RunService")
-local StarterGui   = game:GetService("StarterGui")
+--=====================================================================
+-- 1) SERVICES & VARIABLES
+--=====================================================================
+local RS         = game:GetService("ReplicatedStorage")
+local Players    = game:GetService("Players")
+local VIM        = game:GetService("VirtualInputManager")
+local RunService = game:GetService("RunService")
+local StarterGui = game:GetService("StarterGui")
 
 local remotes   = RS:WaitForChild("NetworkContainer", 30):WaitForChild("RemoteEvents", 30)
 local JobRemote = remotes:WaitForChild("Job", 30)
@@ -25,7 +31,6 @@ local B = {
     running = false, cup = nil, cupN = 0, lastOrder = nil, newOrderAt = nil,
     served = 0, log = {}, takeAt = {},
     seenAt = setmetatable({}, { __mode = "k" }),
-    counterPivotDone = setmetatable({}, { __mode = "k" }),
 }
 
 local oldB = _G.__baristaAuto
@@ -36,6 +41,85 @@ _G.__baristaAuto = B
 
 local pending = {}
 local Barista  = nil
+
+--=====================================================================
+-- 2) STATS
+--=====================================================================
+local _totalEarned   = 0
+local _activeSeconds = 0
+local _farmTickStart = nil
+local _wallStart     = os.time()
+local _lastNotifText = ""
+
+local statTimer, statRPH, statTotal, statBalance = nil, nil, nil, nil
+
+local function formatRP(v)
+    local s         = string.format("%.0f", v)
+    local formatted = s:reverse():gsub("(%d%d%d)", "%1."):reverse():gsub("^%.", "")
+    return "RP. " .. formatted
+end
+
+local function formatTime(secs)
+    local h = math.floor(secs / 3600)
+    local m = math.floor((secs % 3600) / 60)
+    local s = math.floor(secs % 60)
+    return string.format("%02d:%02d:%02d", h, m, s)
+end
+
+local function getActiveSeconds()
+    if _farmTickStart then return _activeSeconds + (tick() - _farmTickStart) end
+    return _activeSeconds
+end
+
+local function computeRPH()
+    local secs = getActiveSeconds()
+    if secs < 60 then return "—" end
+    return formatRP((_totalEarned / secs) * 3600) .. "/h"
+end
+
+local function syncFarmTimer()
+    if B.running and not _farmTickStart then
+        _farmTickStart = tick()
+    elseif not B.running and _farmTickStart then
+        _activeSeconds = _activeSeconds + (tick() - _farmTickStart)
+        _farmTickStart = nil
+    end
+end
+
+local function pushStats()
+    pcall(function() statTotal:SetDesc(formatRP(_totalEarned)) end)
+    pcall(function() statRPH:SetDesc(computeRPH()) end)
+end
+
+task.spawn(function()
+    local ok, NOTIF = pcall(function()
+        return lp:WaitForChild("PlayerGui", 30)
+            :WaitForChild("MainUI", 30)
+            :WaitForChild("Frame4", 30)
+            :WaitForChild("NOTIF", 30)
+    end)
+    if not ok or not NOTIF then return end
+    NOTIF:GetPropertyChangedSignal("Text"):Connect(function()
+        local text = NOTIF.Text
+        if text == "" or text == _lastNotifText then return end
+        _lastNotifText = text
+        if text:find("NC_SHIFT_LIMIT")
+            or text:lower():find("shift limit")
+            or text:lower():find("shift kurir") then return end
+        local digits = text:gsub("[^%d]", "")
+        if digits ~= "" then
+            local amount = tonumber(digits) or 0
+            if amount > 0 and B.running then
+                _totalEarned = _totalEarned + amount
+                pushStats()
+            end
+        end
+    end)
+end)
+
+--=====================================================================
+-- 3) HELPERS
+--=====================================================================
 
 local function log(fmt, ...)
     local s = select("#", ...) > 0 and string.format(fmt, ...) or fmt
@@ -123,27 +207,20 @@ local function stationPart(name)
     return s.PrimaryPart or s:FindFirstChildWhichIsA("BasePart", true)
 end
 
-local function walkTo(pos, threshold)
-    threshold = threshold or 4
+local function moveTo(pos)
     local c, root = character()
     if not root then return false end
-    if (root.Position - pos).Magnitude <= threshold then return true end
-
-    local humanoid = c:FindFirstChildWhichIsA("Humanoid")
-    if not humanoid then return false end
-
-    local target = Vector3.new(pos.X, root.Position.Y, pos.Z)
-    humanoid:MoveTo(target)
-
-    local deadline = os.clock() + (root.Position - pos).Magnitude / math.max(humanoid.WalkSpeed, 1) + 4
-    while os.clock() < deadline do
-        if (root.Position - pos).Magnitude <= threshold then break end
-        if humanoid.MoveToFinished:Wait(0.1) then break end
-        task.wait(0.1)
+    if (root.Position - pos).Magnitude <= 6 then return true end
+    for _ = 1, 3 do
+        c:PivotTo(CFrame.new(pos + Vector3.new(0, 3, 2)))
+        pcall(function() root.AssemblyLinearVelocity = Vector3.zero end)
+        task.wait(0.28)
+        if root.Parent and (root.Position - pos).Magnitude < 8 then
+            task.wait(SETTLE)
+            return true
+        end
     end
-
-    task.wait(SETTLE)
-    return root.Parent ~= nil and (root.Position - pos).Magnitude < threshold + 4
+    return false
 end
 
 local function onShift()
@@ -210,7 +287,7 @@ local function counter()
                 B.seenAt[m]  = B.seenAt[m] or os.clock()
                 return {
                     id      = id,
-                    model   = m,
+                    model   = m.Name,
                     action  = p.ActionText,
                     enabled = p.Enabled,
                     seenAt  = B.seenAt[m],
@@ -222,27 +299,10 @@ local function counter()
     end
 end
 
-local function approachCounter(c)
-    if not c or not c.pos then return false end
-    local _, root = character()
-    if not root then return false end
-    if c.dist >= 0 and c.dist <= 8 then return true end
-
-    if not B.counterPivotDone[c.model] then
-        B.counterPivotDone[c.model] = true
-        local ch = lp.Character or lp.CharacterAdded:Wait()
-        ch:PivotTo(CFrame.new(c.pos + Vector3.new(0, 3, 2)))
-        task.wait(0.3)
-        return true
-    end
-
-    return walkTo(c.pos, 8)
-end
-
 local function doStation(name)
     local part = stationPart(name)
     if not part then return nil, "station " .. tostring(name) .. " tidak ada" end
-    if not walkTo(part.Position) then return nil, "gagal mendekat ke " .. tostring(name) end
+    if not moveTo(part.Position) then return nil, "gagal mendekat ke " .. tostring(name) end
     pending.pick, pending.brew = nil, nil
     local before = B.cupN
     barista("Station", name)
@@ -285,7 +345,9 @@ end
 local function serve()
     local c = counter()
     if not c then return nil, "tidak ada pelanggan untuk serve" end
-    approachCounter(c)
+    if c.pos and (c.dist < 0 or c.dist > 8) then
+        if not moveTo(c.pos) then return nil, "gagal mendekat ke pelanggan" end
+    end
     barista("Serve", c.id)
     log("Serve(%d)", c.id)
     B.served = B.served + 1
@@ -301,6 +363,10 @@ local function speedUpCustomers()
     end
 end
 
+--=====================================================================
+-- 4) BARISTA LOOP
+--=====================================================================
+
 function B.startJob()
     if onShift() then return true end
     local bar    = workspace:FindFirstChild("Barista")
@@ -312,18 +378,16 @@ function B.startJob()
     local _, root = character()
     local hrp     = mgr:FindFirstChild("HumanoidRootPart") or mgr:FindFirstChildWhichIsA("BasePart", true)
     if root and hrp and (root.Position - hrp.Position).Magnitude > 10 then
-        local c = lp.Character or lp.CharacterAdded:Wait()
-        c:PivotTo(CFrame.new(hrp.Position + Vector3.new(0, 3, 2)))
-        task.wait(0.3)
+        moveTo(hrp.Position)
     end
 
     local opened = false
-    local conn = NpcDialog.OnClientEvent:Connect(function(a) if a == "Start" then opened = true end end)
+    local c = NpcDialog.OnClientEvent:Connect(function(a) if a == "Start" then opened = true end end)
     pcall(function() prompt:InputHoldBegin() end)
     task.wait(0.2)
     pcall(function() prompt:InputHoldEnd() end)
     waitFor(function() return opened end, 5)
-    conn:Disconnect()
+    c:Disconnect()
     if not opened then return nil, "dialog tidak terbuka" end
 
     advanceDialog(12)
@@ -353,7 +417,7 @@ function B.takeOrder()
     local last = B.takeAt[c.id]
     if last and (os.clock() - last) < 1.2 then return nil, "cooldown" end
     B.takeAt[c.id] = os.clock()
-    approachCounter(c)
+    if c.pos and (c.dist < 0 or c.dist > 8) then moveTo(c.pos) end
     barista("TakeOrder", c.id)
     log("TakeOrder(%d)", c.id)
     return c.id
@@ -362,7 +426,7 @@ end
 function B.takeCup(menu)
     if B.cup and not B.cup.ruined then return nil, "sudah pegang gelas" end
     local part = stationPart("CupRack")
-    if part and not walkTo(part.Position) then return nil, "gagal mendekat ke CupRack" end
+    if part and not moveTo(part.Position) then return nil, "gagal mendekat ke CupRack" end
     pending.pick = nil
     barista("Station", "CupRack")
     if not waitFor(function() return pending.pick ~= nil end, 4) then return nil, "PickPrompt tidak datang" end
@@ -402,6 +466,7 @@ end
 function B.run()
     if B.running then return end
     B.running = true
+    syncFarmTimer()
     task.spawn(function()
         if lp:GetAttribute("NpcDialogOpen") ~= nil then advanceDialog(8) end
 
@@ -441,8 +506,9 @@ function B.run()
                 end
 
             elseif B.cup.ruined then
-                local trashPart = stationPart("Trash")
-                if trashPart then walkTo(trashPart.Position) end
+                moveTo((stationPart("Trash") or {}).Position or (function()
+                    local _, r = character(); return r.Position
+                end)())
                 barista("Station", "Trash")
                 task.wait(1)
                 B.cup = nil
@@ -474,15 +540,20 @@ function B.run()
 
             task.wait(0.25)
         end
+        syncFarmTimer()
     end)
     log("loop jalan")
 end
 
 function B.stop()
     B.running = false
+    syncFarmTimer()
     log("loop berhenti")
 end
 
+--=====================================================================
+-- 5) WIND UI
+--=====================================================================
 local Wind = loadstring(game:HttpGet(
     "https://raw.githubusercontent.com/Footagesus/WindUI/main/dist/main.lua"
 ))()
@@ -500,6 +571,7 @@ local Window = Wind:CreateWindow({
     },
 })
 
+---- TAB: Autofarm ----
 local FarmTab = Window:Tab({ Title = "Autofarm", Icon = "coffee" })
 
 FarmTab:Toggle({
@@ -535,6 +607,7 @@ FarmTab:Button({
     end,
 })
 
+---- TAB: Settings ----
 local SettingsTab = Window:Tab({ Title = "Settings", Icon = "settings" })
 
 SettingsTab:Slider({
@@ -562,6 +635,28 @@ SettingsTab:Button({
     end,
 })
 
+---- TAB: Stats ----
+local StatsTab = Window:Tab({ Title = "Stats", Icon = "bar-chart-2" })
+
+statTimer   = StatsTab:Paragraph({ Title = "Session Timer",  Desc = "00:00:00" })
+statRPH     = StatsTab:Paragraph({ Title = "Earning / Hour", Desc = "—" })
+statTotal   = StatsTab:Paragraph({ Title = "Total Earned",   Desc = "RP. 0" })
+statBalance = StatsTab:Paragraph({ Title = "Money Balance",  Desc = "RP. 0" })
+
+task.spawn(function()
+    while true do
+        task.wait(1)
+        pcall(function() statTimer:SetDesc(formatTime(getActiveSeconds())) end)
+        pcall(function() statRPH:SetDesc(computeRPH()) end)
+        local PlayerData = lp:FindFirstChild("PlayerData") or lp:FindFirstChild("leaderstats")
+        local rpVal      = PlayerData and (PlayerData:FindFirstChild("RPValue") or PlayerData:FindFirstChild("RP") or PlayerData:FindFirstChild("Money"))
+        pcall(function()
+            statBalance:SetDesc(rpVal and formatRP(rpVal.Value) or "—")
+        end)
+    end
+end)
+
+---- TAB: Misc ----
 local MiscTab = Window:Tab({ Title = "Misc", Icon = "music" })
 
 MiscTab:Button({
@@ -596,6 +691,9 @@ MiscTab:Button({
     end,
 })
 
+--=====================================================================
+-- 6) START
+--=====================================================================
 setupUi()
 print("[auto] WindUI siap — aktifkan Auto Barista di tab Autofarm")
 print("[auto] B.stop() | B.status() | B.run() tersedia di console")
