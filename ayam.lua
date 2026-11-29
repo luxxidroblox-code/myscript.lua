@@ -5,7 +5,6 @@ local Players      = game:GetService("Players")
 local VIM          = game:GetService("VirtualInputManager")
 local RunService   = game:GetService("RunService")
 local StarterGui   = game:GetService("StarterGui")
-local TweenService = game:GetService("TweenService")
 
 local remotes   = RS:WaitForChild("NetworkContainer", 30):WaitForChild("RemoteEvents", 30)
 local JobRemote = remotes:WaitForChild("Job", 30)
@@ -26,6 +25,7 @@ local B = {
     running = false, cup = nil, cupN = 0, lastOrder = nil, newOrderAt = nil,
     served = 0, log = {}, takeAt = {},
     seenAt = setmetatable({}, { __mode = "k" }),
+    counterPivotDone = setmetatable({}, { __mode = "k" }),
 }
 
 local oldB = _G.__baristaAuto
@@ -123,39 +123,27 @@ local function stationPart(name)
     return s.PrimaryPart or s:FindFirstChildWhichIsA("BasePart", true)
 end
 
-local function moveTo(pos)
+local function walkTo(pos, threshold)
+    threshold = threshold or 4
     local c, root = character()
     if not root then return false end
-    if (root.Position - pos).Magnitude <= 6 then return true end
+    if (root.Position - pos).Magnitude <= threshold then return true end
 
     local humanoid = c:FindFirstChildWhichIsA("Humanoid")
     if not humanoid then return false end
 
-    local distance = (root.Position - pos).Magnitude
-    local speed    = math.max(humanoid.WalkSpeed, 16)
-    local duration = distance / speed
+    local target = Vector3.new(pos.X, root.Position.Y, pos.Z)
+    humanoid:MoveTo(target)
 
-    local tween = TweenService:Create(
-        root,
-        TweenInfo.new(duration, Enum.EasingStyle.Linear, Enum.EasingDirection.Out),
-        { CFrame = CFrame.new(pos + Vector3.new(0, 3, 2)) }
-    )
-
-    local done = false
-    tween.Completed:Connect(function() done = true end)
-    tween:Play()
-
-    local t0 = os.clock()
-    while not done do
-        if os.clock() - t0 > duration + 2 then
-            tween:Cancel()
-            break
-        end
+    local deadline = os.clock() + (root.Position - pos).Magnitude / math.max(humanoid.WalkSpeed, 1) + 4
+    while os.clock() < deadline do
+        if (root.Position - pos).Magnitude <= threshold then break end
+        if humanoid.MoveToFinished:Wait(0.1) then break end
         task.wait(0.1)
     end
 
     task.wait(SETTLE)
-    return root.Parent ~= nil and (root.Position - pos).Magnitude < 10
+    return root.Parent ~= nil and (root.Position - pos).Magnitude < threshold + 4
 end
 
 local function onShift()
@@ -222,7 +210,7 @@ local function counter()
                 B.seenAt[m]  = B.seenAt[m] or os.clock()
                 return {
                     id      = id,
-                    model   = m.Name,
+                    model   = m,
                     action  = p.ActionText,
                     enabled = p.Enabled,
                     seenAt  = B.seenAt[m],
@@ -234,10 +222,27 @@ local function counter()
     end
 end
 
+local function approachCounter(c)
+    if not c or not c.pos then return false end
+    local _, root = character()
+    if not root then return false end
+    if c.dist >= 0 and c.dist <= 8 then return true end
+
+    if not B.counterPivotDone[c.model] then
+        B.counterPivotDone[c.model] = true
+        local ch = lp.Character or lp.CharacterAdded:Wait()
+        ch:PivotTo(CFrame.new(c.pos + Vector3.new(0, 3, 2)))
+        task.wait(0.3)
+        return true
+    end
+
+    return walkTo(c.pos, 8)
+end
+
 local function doStation(name)
     local part = stationPart(name)
     if not part then return nil, "station " .. tostring(name) .. " tidak ada" end
-    if not moveTo(part.Position) then return nil, "gagal mendekat ke " .. tostring(name) end
+    if not walkTo(part.Position) then return nil, "gagal mendekat ke " .. tostring(name) end
     pending.pick, pending.brew = nil, nil
     local before = B.cupN
     barista("Station", name)
@@ -280,9 +285,7 @@ end
 local function serve()
     local c = counter()
     if not c then return nil, "tidak ada pelanggan untuk serve" end
-    if c.pos and (c.dist < 0 or c.dist > 8) then
-        if not moveTo(c.pos) then return nil, "gagal mendekat ke pelanggan" end
-    end
+    approachCounter(c)
     barista("Serve", c.id)
     log("Serve(%d)", c.id)
     B.served = B.served + 1
@@ -350,7 +353,7 @@ function B.takeOrder()
     local last = B.takeAt[c.id]
     if last and (os.clock() - last) < 1.2 then return nil, "cooldown" end
     B.takeAt[c.id] = os.clock()
-    if c.pos and (c.dist < 0 or c.dist > 8) then moveTo(c.pos) end
+    approachCounter(c)
     barista("TakeOrder", c.id)
     log("TakeOrder(%d)", c.id)
     return c.id
@@ -359,7 +362,7 @@ end
 function B.takeCup(menu)
     if B.cup and not B.cup.ruined then return nil, "sudah pegang gelas" end
     local part = stationPart("CupRack")
-    if part and not moveTo(part.Position) then return nil, "gagal mendekat ke CupRack" end
+    if part and not walkTo(part.Position) then return nil, "gagal mendekat ke CupRack" end
     pending.pick = nil
     barista("Station", "CupRack")
     if not waitFor(function() return pending.pick ~= nil end, 4) then return nil, "PickPrompt tidak datang" end
@@ -438,9 +441,8 @@ function B.run()
                 end
 
             elseif B.cup.ruined then
-                moveTo((stationPart("Trash") or {}).Position or (function()
-                    local _, r = character(); return r.Position
-                end)())
+                local trashPart = stationPart("Trash")
+                if trashPart then walkTo(trashPart.Position) end
                 barista("Station", "Trash")
                 task.wait(1)
                 B.cup = nil
