@@ -9,11 +9,10 @@ local Window = Rayfield:CreateWindow({
     KeySystem = false,
 })
 
-local VirtualUser     = game:GetService("VirtualUser")
-local Players         = game:GetService("Players")
-local RunService      = game:GetService("RunService")
-local HttpService     = game:GetService("HttpService")
-local TweenService    = game:GetService("TweenService")
+local VirtualUser  = game:GetService("VirtualUser")
+local Players      = game:GetService("Players")
+local RunService   = game:GetService("RunService")
+local HttpService  = game:GetService("HttpService")
 
 local LP              = Players.LocalPlayer
 local Remotes         = game:GetService("ReplicatedStorage"):WaitForChild("Remotes")
@@ -113,7 +112,7 @@ local function UnHeartBeat()
                     if lsrc:find("playfair")  or lsrc:find("fairplay")
                     or lsrc:find("anticheat") or lsrc:find("anti_cheat")
                     or lsrc:find("cheating")  or lsrc:find("detection") then
-                        if conn.Disable    then conn:Disable()
+                        if conn.Disable then conn:Disable()
                         elseif conn.Disconnect then conn:Disconnect() end
                     end
                 end)
@@ -276,8 +275,9 @@ local function getActiveModel()
     return targetModel, rootPart
 end
 
+-- ── Flight constants ──────────────────────────────────────────────────────────
 local BUS_MAX_SPEED = 300
-local BUS_HOVER     = 7
+local BUS_HOVER     = 7      -- studs above terrain during flight
 local BUS_HOVER_MAX = 22
 local BUS_ACCEL     = 80
 local BUS_BRAKE_D   = 130
@@ -341,9 +341,9 @@ local function busLookaheadGroundY(origin, dirFlat, lookDist)
     busRefreshRay(false)
     local highest = nil
     for _, t in ipairs({ 0.2, 0.4, 0.6, 0.8, 1.0 }) do
-        local sPos   = origin + dirFlat * (lookDist * t)
-        local cFrom  = Vector3.new(sPos.X, sPos.Y + RAY_CAST_UP, sPos.Z)
-        local r      = workspace:Raycast(cFrom, RAY_DOWN * RAY_DISTANCE, busRayParams)
+        local sPos  = origin + dirFlat * (lookDist * t)
+        local cFrom = Vector3.new(sPos.X, sPos.Y + RAY_CAST_UP, sPos.Z)
+        local r     = workspace:Raycast(cFrom, RAY_DOWN * RAY_DISTANCE, busRayParams)
         if r and (not highest or r.Position.Y > highest) then
             highest = r.Position.Y
         end
@@ -359,38 +359,25 @@ local function busBrakeSpeedCap(d)
     return math.max((-ar + math.sqrt(ar * ar + 8 * a * d)) / 2, 0)
 end
 
-local function busGetMovers(primary)
-    if not primary then return nil, nil end
-    local bv = primary:FindFirstChild("BUS_BV")
-    if not bv then
-        bv          = Instance.new("BodyVelocity")
-        bv.Name     = "BUS_BV"
-        bv.MaxForce = Vector3.new(1e9, 1e9, 1e9)
-        bv.Velocity = Vector3.zero
-        bv.Parent   = primary
-    end
-    local bg = primary:FindFirstChild("BUS_BG")
-    if not bg then
-        bg           = Instance.new("BodyGyro")
-        bg.Name      = "BUS_BG"
-        bg.MaxTorque = Vector3.new(1e9, 1e9, 1e9)
-        bg.P         = 2200
-        bg.D         = 700
-        bg.CFrame    = primary.CFrame
-        bg.Parent    = primary
-    end
-    return bv, bg
-end
-
-local function cleanMovers(primary)
-    if not primary then return end
-    local bv = primary:FindFirstChild("BUS_BV")
-    local bg = primary:FindFirstChild("BUS_BG")
-    if bv then bv:Destroy() end
-    if bg then bg:Destroy() end
-end
+-- ── PivotTo flight loop ───────────────────────────────────────────────────────
+-- Model di-anchor penuh selama tween → nggak ada fling.
+-- Y ke bawah: snap instant ke wantHoverY (kayak Jupiter gravity).
+-- Y ke atas: lerp dt*20 (cepet naiknya, nggak lambat).
+-- Nggak ada BodyVelocity/BodyGyro — PivotTo langsung tiap Heartbeat.
 
 local isFlying = false
+
+local function anchorModel(model, state)
+    pcall(function()
+        for _, p in ipairs(model:GetDescendants()) do
+            if p:IsA("BasePart") then
+                p.Anchored = state
+                p.AssemblyLinearVelocity  = Vector3.zero
+                p.AssemblyAngularVelocity = Vector3.zero
+            end
+        end
+    end)
+end
 
 local function flyToCheckpoint(targetPos)
     local char = LP.Character or LP.CharacterAdded:Wait()
@@ -413,12 +400,16 @@ local function flyToCheckpoint(targetPos)
 
     if (flatNow - flatTarget).Magnitude <= BUS_ARRIVE then
         hardStopModel(targetModel)
-        setCollision(targetModel, true)
         return true
     end
 
     isFlying = true
 
+    -- Anchor full model — PivotTo jalan di anchored parts, physics nggak bisa fling
+    anchorModel(targetModel, true)
+    if targetModel ~= char then anchorModel(char, true) end
+
+    -- Noclip tiap frame, paksa CanCollide false
     local noclipConn = RunService.Heartbeat:Connect(function()
         pcall(function()
             for _, p in ipairs(targetModel:GetDescendants()) do
@@ -430,28 +421,23 @@ local function flyToCheckpoint(targetPos)
         end)
     end)
 
-    pcall(function()
-        if targetModel.SetNetworkOwner then targetModel:SetNetworkOwner(LP) end
-    end)
-
     busRefreshRay(true)
-    local bv, bg = busGetMovers(primary)
-    bv.MaxForce  = Vector3.new(1e9, 1e9, 1e9)
-    bv.Velocity  = Vector3.zero
-    hardStopModel(targetModel)
-    bg.CFrame    = primary.CFrame
+
+    -- Offset model pivot ke primary — biar PivotTo selalu narget posisi primary
+    local pivotOffset = targetModel:GetPivot():ToObjectSpace(primary.CFrame)
+    -- pivotOffset = modelPivot:Inverse() * primaryCF
+    -- Mau primary di newPos → modelPivotCF = primaryCF * pivotOffset:Inverse()
 
     local curSpeed     = 0
     local curDecel     = 0
-    local smoothedLook = primary.CFrame
+    local smoothedLook = CFrame.new(primary.Position)
     local minDist      = math.huge
     local reached      = false
     local maxSpd       = math.min(TWEEN_SPEED, BUS_MAX_SPEED)
-    local smoothHoverY = primary.Position.Y
+    local hoverY       = primary.Position.Y  -- Y ditrack terpisah
 
     while _G.AutoFull do
         local dt = math.clamp(RunService.Heartbeat:Wait(), 0.005, 0.07)
-        if not bv.Parent or not bg.Parent then break end
 
         local pos      = primary.Position
         local flatPos  = Vector3.new(pos.X, 0, pos.Z)
@@ -474,7 +460,7 @@ local function flyToCheckpoint(targetPos)
             curSpeed = math.max(curSpeed - curDecel * dt, desired)
         end
 
-        local velH     = dirFlat * curSpeed
+        -- Ground detection
         local groundY  = busFindGroundY(pos)
         local lookDist = math.min(curSpeed * 0.45, 70)
         local aheadY   = busLookaheadGroundY(pos, dirFlat, lookDist)
@@ -483,52 +469,45 @@ local function flyToCheckpoint(targetPos)
         if aheadY and aheadY > terrainPeak then terrainPeak = aheadY end
 
         local wantHoverY = math.min(terrainPeak + BUS_HOVER, terrainPeak + BUS_HOVER_MAX)
-        smoothHoverY     = smoothHoverY + (wantHoverY - smoothHoverY) * math.min(dt * 8, 1)
 
-        -- Gravity berat: rawVelY langsung, clamp bawah -220, nggak ada prevVelY damping
-        local rawVelY   = (smoothHoverY - pos.Y) * 9
-        local clampVelY = math.clamp(rawVelY, -220, 90)
-
-        bv.Velocity = Vector3.new(velH.X, clampVelY, velH.Z)
-
-        if curSpeed > 0.5 then
-            local wantLook = CFrame.lookAt(pos, pos + Vector3.new(velH.X, 0, velH.Z))
-            smoothedLook   = smoothedLook:Lerp(wantLook, BUS_TURN)
-            bg.CFrame      = smoothedLook
+        -- Y ke bawah: snap instant — nggak ada smoothing, langsung ke tanah
+        -- Y ke atas: lerp dt*20 — naik cepet tapi nggak glitchy
+        if wantHoverY <= hoverY then
+            hoverY = wantHoverY
+        else
+            hoverY = hoverY + (wantHoverY - hoverY) * math.min(dt * 20, 1)
         end
+
+        -- Horizontal step
+        local velH   = dirFlat * curSpeed
+        local newPos = Vector3.new(pos.X + velH.X * dt, hoverY, pos.Z + velH.Z * dt)
+
+        -- Rotation smooth
+        if curSpeed > 0.5 then
+            local wantLook = CFrame.lookAt(newPos, newPos + Vector3.new(velH.X, 0, velH.Z))
+            smoothedLook   = smoothedLook:Lerp(wantLook, BUS_TURN)
+        end
+
+        -- CFrame untuk primary di newPos, lalu konvert ke model pivot CFrame
+        local primaryCF   = (smoothedLook - smoothedLook.Position) + newPos
+        local modelCF     = primaryCF * pivotOffset:Inverse()
+
+        pcall(function() targetModel:PivotTo(modelCF) end)
     end
 
     noclipConn:Disconnect()
     isFlying = false
 
-    if bv.Parent then bv.Velocity = Vector3.zero end
-    cleanMovers(primary)
+    -- Unanchor semua — lockRoot akan re-anchor root setelahnya
+    anchorModel(targetModel, false)
+    if targetModel ~= char then anchorModel(char, false) end
+
     hardStopModel(targetModel)
     if reached then setCollision(targetModel, true) end
-
     return reached
 end
 
-RunService.Heartbeat:Connect(function()
-    if not _G.AutoFull or not isFlying then return end
-    pcall(function()
-        local char = LP.Character
-        if char then
-            for _, p in ipairs(char:GetDescendants()) do
-                if p:IsA("BasePart") then p.CanCollide = false end
-            end
-        end
-        local bus = GetMyBus()
-        if bus then
-            for _, p in ipairs(bus:GetDescendants()) do
-                if p:IsA("BasePart") then p.CanCollide = false end
-            end
-        end
-    end)
-end)
-
--- Snap dihapus. Posisi dari targetPart.Position + offset langsung.
--- lockRoot dipanggil segera setelah hardStop, nggak ada delay 1.5s.
+-- ── moveTo: posisi dari targetPart.Position + offset, langsung lockRoot ──────
 local function moveTo(targetPart)
     if not targetPart then return end
     unlockVehicle()
@@ -551,14 +530,13 @@ local function moveTo(targetPart)
     hardStopModel(targetModel)
     task.wait(0.1)
     hardStopModel(targetModel)
-    task.wait(0.1)
-    hardStopModel(targetModel)
-    -- Anchor langsung, nggak tunggu 1.5s biar bus ga sempet fling
+    -- Anchor langsung tanpa delay — ban nggak sempat fling
     lockRoot(rootPart)
     task.wait(0.1)
     isMovingToCheckpoint = false
 end
 
+-- ── Garage & car data ─────────────────────────────────────────────────────────
 for _, car in pairs(OwnedCarsFolder:GetChildren()) do
     local carID   = car.Name
     local carInfo = CarData and CarData.CarData_Cars and CarData.CarData_Cars[carID]
@@ -702,10 +680,10 @@ end
 
 local function doCycleReset()
     if isCycleResetting then return end
-    isCycleResetting   = true
-    isWaitingInZone    = false
-    jobStarted         = false
-    lastCheckpointName = ""
+    isCycleResetting     = true
+    isWaitingInZone      = false
+    jobStarted           = false
+    lastCheckpointName   = ""
     lastCheckpointCFrame = nil
     unlockVehicle()
     SetStatus("Income detected — waiting 3s...")
@@ -912,6 +890,7 @@ task.spawn(function()
     end
 end)
 
+-- ── UI ────────────────────────────────────────────────────────────────────────
 local MainTab = Window:CreateTab("Main Farm", "play")
 MainTab:CreateSection("Autofarm Bus")
 
