@@ -39,7 +39,7 @@ local TWEEN_SPEED        = 100
 local ARRIVE_DELAY       = 60
 local INCOME_THRESHOLD   = 30_000_000
 local STAFF_GROUP_ID     = 269201883
-local SNAP_FALLBACK_TIME = 20  -- detik, kalau checkpoint belum trigger langsung snap
+local SNAP_FALLBACK_TIME = 20
 
 local isWaitingInZone      = false
 local jobStarted           = false
@@ -60,7 +60,7 @@ local lastCheckpointName   = ""
 local lastCheckpointFolder = "Checkpoints"
 local lastCheckpointCFrame = nil
 local isRecovering         = false
-local lastArriveTime       = 0  -- os.clock() saat moveTo selesai
+local lastArriveTime       = 0
 
 local RouteData        = {}
 local RouteSortedKeys  = {}
@@ -229,7 +229,6 @@ local function setCollision(model, state)
     end)
 end
 
--- lockRoot: anchor ROOT dulu baru panggil ini, nggak pernah unanchor root sendiri
 local function lockRoot(rootPart)
     if not rootPart or not rootPart.Parent then return end
     rootPart.Anchored               = true
@@ -275,7 +274,6 @@ local function getActiveModel()
     return targetModel, rootPart
 end
 
--- ── Flight constants ──────────────────────────────────────────────────────────
 local BUS_MAX_SPEED = 300
 local BUS_HOVER     = 7
 local BUS_HOVER_MAX = 22
@@ -359,11 +357,6 @@ local function busBrakeSpeedCap(d)
     return math.max((-ar + math.sqrt(ar * ar + 8 * a * d)) / 2, 0)
 end
 
--- ── PivotTo flight loop ───────────────────────────────────────────────────────
--- Seluruh model di-anchor full selama tween.
--- Landing: lockRoot(root) DULU sebelum unanchor parts lain → nggak ada gap fling.
--- Y ke bawah: snap instant. Y ke atas: lerp dt*20.
-
 local isFlying = false
 
 local function anchorAll(model, state)
@@ -402,8 +395,6 @@ local function flyToCheckpoint(targetPos)
     end
 
     isFlying = true
-
-    -- Anchor semua parts sebelum gerak apapun
     anchorAll(targetModel, true)
     if targetModel ~= char then anchorAll(char, true) end
 
@@ -463,7 +454,6 @@ local function flyToCheckpoint(targetPos)
 
         local wantHoverY = math.min(terrainPeak + BUS_HOVER, terrainPeak + BUS_HOVER_MAX)
 
-        -- Turun: snap instant. Naik: lerp cepet.
         if wantHoverY <= hoverY then
             hoverY = wantHoverY
         else
@@ -486,12 +476,17 @@ local function flyToCheckpoint(targetPos)
     noclipConn:Disconnect()
     isFlying = false
 
-    -- URUTAN KRITIS: lockRoot dulu baru unanchor parts lain
-    -- Root tetap anchored → nggak ada celah physics fling
+    if reached then
+        local landY = targetPos.Y
+        local landCF = CFrame.new(Vector3.new(targetPos.X, landY, targetPos.Z))
+            * (smoothedLook - smoothedLook.Position)
+        local modelLandCF = landCF * pivotOffset:Inverse()
+        pcall(function() targetModel:PivotTo(modelLandCF) end)
+    end
+
     lockRoot(primary)
     anchorAll(targetModel, false)
     if targetModel ~= char then anchorAll(char, false) end
-    -- Root sudah di-anchor ulang oleh lockRoot, jadi fling impossible
     primary.Anchored               = true
     primary.AssemblyLinearVelocity  = Vector3.zero
     primary.AssemblyAngularVelocity = Vector3.zero
@@ -501,19 +496,55 @@ local function flyToCheckpoint(targetPos)
     return reached
 end
 
--- ── Fallback snap: kalau 20s setelah moveTo checkpoint belum trigger, PivotTo langsung ──
+local SNAP_RAY_UP      = 200
+local SNAP_RAY_DOWN    = 400
+local SNAP_CEIL_MARGIN = 1.5
+local SNAP_DEFAULT_LIFT = 3
+
+local snapCeilParams      = RaycastParams.new()
+snapCeilParams.FilterType = Enum.RaycastFilterType.Exclude
+
+local function getSnapClearY(targetPart)
+    local origin = targetPart.Position
+    local excl   = {}
+    local char   = LP.Character
+    if char then table.insert(excl, char) end
+    local bus = GetMyBus()
+    if bus then table.insert(excl, bus) end
+    snapCeilParams.FilterDescendantsInstances = excl
+
+    local ceilHit = workspace:Raycast(
+        origin + Vector3.new(0, 0.5, 0),
+        Vector3.new(0, SNAP_RAY_UP, 0),
+        snapCeilParams
+    )
+
+    if not ceilHit then
+        return origin.Y + SNAP_DEFAULT_LIFT
+    end
+
+    local ceilY     = ceilHit.Position.Y
+    local headroom  = ceilY - origin.Y
+    local busHeight = 5
+
+    if headroom < (busHeight + SNAP_CEIL_MARGIN + 0.5) then
+        return origin.Y + math.max(headroom - busHeight - SNAP_CEIL_MARGIN, 0.2)
+    end
+
+    return origin.Y + SNAP_DEFAULT_LIFT
+end
+
 local function snapToCheckpoint(targetPart)
     if not targetPart then return end
     local targetModel, rootPart = getActiveModel()
     if not targetModel or not rootPart then return end
     SetStatus("Fallback snap ke checkpoint...")
-    -- Anchor dulu sebelum PivotTo, biar nggak fling
     anchorAll(targetModel, true)
-    local snapCF = targetPart.CFrame + Vector3.new(0, 4, 0)
+    local snapY  = getSnapClearY(targetPart)
+    local snapCF = CFrame.new(Vector3.new(targetPart.Position.X, snapY, targetPart.Position.Z))
     pcall(function() targetModel:PivotTo(snapCF) end)
     hardStopModel(targetModel)
     lockRoot(rootPart)
-    -- Unanchor non-root
     pcall(function()
         for _, p in ipairs(targetModel:GetDescendants()) do
             if p:IsA("BasePart") and p ~= rootPart then
@@ -531,7 +562,8 @@ local function moveTo(targetPart)
     unlockVehicle()
     isMovingToCheckpoint = true
 
-    local targetPos = targetPart.Position + Vector3.new(0, 4, 0)
+    local snapY     = getSnapClearY(targetPart)
+    local targetPos = Vector3.new(targetPart.Position.X, snapY, targetPart.Position.Z)
     flyToCheckpoint(targetPos)
 
     if not _G.AutoFull then
@@ -539,17 +571,12 @@ local function moveTo(targetPart)
         return
     end
 
-    -- Catat waktu tiba
     lastArriveTime = os.clock()
 
-    -- Root sudah di-anchor di flyToCheckpoint landing
-    -- Fallback: spawn watcher, kalau 20s belum ada event baru → snap
     local snapTargetPart = targetPart
     task.spawn(function()
         local arriveSnapshot = lastArriveTime
         task.wait(SNAP_FALLBACK_TIME)
-        -- Kalau lastArriveTime belum berubah (artinya belum moveTo lagi)
-        -- dan masih AutoFull dan bukan lagi moving
         if _G.AutoFull
         and not isMovingToCheckpoint
         and not isCycleResetting
@@ -565,7 +592,6 @@ local function moveTo(targetPart)
     isMovingToCheckpoint = false
 end
 
--- ── Garage & car data ─────────────────────────────────────────────────────────
 for _, car in pairs(OwnedCarsFolder:GetChildren()) do
     local carID   = car.Name
     local carInfo = CarData and CarData.CarData_Cars and CarData.CarData_Cars[carID]
@@ -919,7 +945,6 @@ task.spawn(function()
     end
 end)
 
--- ── UI ────────────────────────────────────────────────────────────────────────
 local MainTab = Window:CreateTab("Main Farm", "play")
 MainTab:CreateSection("Autofarm Bus")
 
