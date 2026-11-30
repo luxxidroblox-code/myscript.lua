@@ -359,13 +359,23 @@ end
 fetchRoutes()
 
 local function prepareVehicle()
+    local spawnedFolder = Workspace:FindFirstChild("SpawnedVehicles")
+
+    local existing = getCurrentBus()
+    if existing then
+        existing:Destroy()
+        task.wait(0.5)
+    end
+
     Remotes.SpawnCar:FireServer(_G.SelectedBus)
 
-    local spawnedFolder = Workspace:FindFirstChild("SpawnedVehicles")
+    if not spawnedFolder then
+        spawnedFolder = Workspace:WaitForChild("SpawnedVehicles", 6)
+    end
     if not spawnedFolder then return end
 
     local bus     = nil
-    local deadline = tick() + 8
+    local deadline = tick() + 10
     while tick() < deadline and not bus do
         task.wait(0.2)
         for _, veh in ipairs(spawnedFolder:GetChildren()) do
@@ -392,12 +402,20 @@ local function prepareVehicle()
     if seat then
         local char = LP.Character or LP.CharacterAdded:Wait()
         local root = char:FindFirstChild("HumanoidRootPart")
-        if root then root.CFrame = seat.CFrame + Vector3.new(0, 2, 0) end
-        task.wait(0.3)
+        if root then
+            root.CFrame = seat.CFrame + Vector3.new(0, 2, 0)
+        end
+        task.wait(0.2)
+        seat.Anchored = false
         local prompt = seat:FindFirstChildWhichIsA("ProximityPrompt", true)
                     or bus:FindFirstChildWhichIsA("ProximityPrompt", true)
-        if prompt and fireproximityprompt then fireproximityprompt(prompt) end
-        task.wait(0.5)
+        if prompt and fireproximityprompt then
+            fireproximityprompt(prompt)
+        end
+        task.wait(0.6)
+        seat.Anchored = true
+        seat.AssemblyLinearVelocity  = Vector3.zero
+        seat.AssemblyAngularVelocity = Vector3.zero
     end
 
     anchorModel(bus, true)
