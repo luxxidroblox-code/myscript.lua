@@ -5,23 +5,27 @@ local Window = Rayfield:CreateWindow({
     LoadingTitle     = "Bus Explorer Indonesia",
     LoadingSubtitle  = "by .projectsion",
     Theme            = "Default",
-    ConfigurationSaving = { Enabled = true, FileName = "VoidlineConfig" },
+    ConfigurationSaving = {
+        Enabled  = true,
+        FileName = "VoidlineConfig"
+    },
     KeySystem = false,
 })
 
-local VirtualUser     = game:GetService("VirtualUser")
-local Players         = game:GetService("Players")
-local RunService      = game:GetService("RunService")
-local HttpService     = game:GetService("HttpService")
-local TweenService    = game:GetService("TweenService")
+local VirtualUser       = game:GetService("VirtualUser")
+local Players           = game:GetService("Players")
+local RunService        = game:GetService("RunService")
+local HttpService       = game:GetService("HttpService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local Workspace         = game:GetService("Workspace")
 
-local LP              = Players.LocalPlayer
-local Remotes         = game:GetService("ReplicatedStorage"):WaitForChild("Remotes")
-local StatsFolder     = LP:WaitForChild("PlayerData")
-local OwnedCarsFolder = StatsFolder:WaitForChild("OwnedCars")
-local CarData         = Remotes.GetClientCustomizationData:InvokeServer()
-local StartUang       = StatsFolder.Uang.Value
-local StartTime       = os.time()
+local LP                = Players.LocalPlayer
+local Remotes           = ReplicatedStorage:WaitForChild("Remotes")
+local StatsFolder       = LP:WaitForChild("PlayerData")
+local OwnedCarsFolder   = StatsFolder:WaitForChild("OwnedCars")
+local CarData           = Remotes.GetClientCustomizationData:InvokeServer()
+local StartUang         = StatsFolder.Uang.Value
+local StartTime         = os.time()
 
 _G.AutoFull        = false
 _G.AntiAFK         = true
@@ -40,6 +44,11 @@ local TWEEN_SPEED      = 100
 local ARRIVE_DELAY     = 60
 local INCOME_THRESHOLD = 30_000_000
 local STAFF_GROUP_ID   = 269201883
+local RAY_DOWN_DIST    = 500
+local BUS_CLEARANCE    = 1.5
+local FLINCH_SETTLE    = 0.08
+local SETTLE_TICKS     = 12
+local STEP_RAY_AHEAD   = 6
 
 local isWaitingInZone      = false
 local jobStarted           = false
@@ -54,7 +63,6 @@ local isWebhookRunning     = false
 local busOptions           = {}
 local isCycleResetting     = false
 local lockedRootPart       = nil
-local isMovingToCheckpoint = false
 
 local lastCheckpointName   = ""
 local lastCheckpointFolder = "Checkpoints"
@@ -82,13 +90,115 @@ BSFrame.Position         = UDim2.new(-0.25, 0, -0.25, 0)
 BSFrame.BorderSizePixel  = 0
 
 task.spawn(function()
-    while task.wait(0.5) do BlackScreen.Enabled = _G.blackscreen end
+    while task.wait(0.5) do
+        BlackScreen.Enabled = _G.blackscreen
+    end
 end)
+
+local function UnHeartBeat()
+    local signals = {
+        RunService.Heartbeat,
+        RunService.Stepped,
+        RunService.RenderStepped,
+    }
+    local corePattern = "^CoreScript"
+    for _, signal in ipairs(signals) do
+        pcall(function()
+            local conns = getconnections(signal)
+            for _, conn in ipairs(conns) do
+                pcall(function()
+                    local info = debug.info(conn.Function, "s")
+                    if info and not info:match(corePattern) then
+                        local src = info:lower()
+                        if src:find("playfab") or src:find("detect") or src:find("anticheat")
+                           or src:find("cheat") or src:find("monitor") then
+                            conn:Disable()
+                        end
+                    end
+                end)
+            end
+        end)
+    end
+end
+
+UnHeartBeat()
+
+local function groundYAt(pos, ignoreList)
+    local origin    = Vector3.new(pos.X, pos.Y + 20, pos.Z)
+    local direction = Vector3.new(0, -RAY_DOWN_DIST, 0)
+    local params    = RaycastParams.new()
+    params.FilterType                     = Enum.RaycastFilterType.Exclude
+    params.FilterDescendantsInstances     = ignoreList or {}
+    local result = Workspace:Raycast(origin, direction, params)
+    return result and result.Position.Y or pos.Y
+end
+
+local function busHalfHeight(bus)
+    if not bus then return 3 end
+    local pivot  = bus:GetPivot().Position
+    local lowest = pivot.Y
+    for _, p in ipairs(bus:GetDescendants()) do
+        if p:IsA("BasePart") then
+            local bottom = p.Position.Y - p.Size.Y * 0.5
+            if bottom < lowest then lowest = bottom end
+        end
+    end
+    return math.max(pivot.Y - lowest, 1)
+end
+
+local function anchorModel(model, state)
+    if not model then return end
+    for _, p in ipairs(model:GetDescendants()) do
+        if p:IsA("BasePart") then
+            p.Anchored                    = state
+            p.AssemblyLinearVelocity      = Vector3.zero
+            p.AssemblyAngularVelocity     = Vector3.zero
+            if not state then
+                p.CanCollide = true
+            end
+        end
+    end
+end
+
+local function waitForBusGrounded(bus)
+    if not bus then return end
+    local root = bus:FindFirstChild("Body", true)
+                or bus:FindFirstChildWhichIsA("BasePart")
+    if not root then task.wait(0.8); return end
+    local prevY  = root.Position.Y
+    local stable = 0
+    for _ = 1, SETTLE_TICKS do
+        task.wait(FLINCH_SETTLE)
+        local curY = root.Position.Y
+        if math.abs(curY - prevY) < 0.05 then
+            stable = stable + 1
+            if stable >= 3 then break end
+        else
+            stable = 0
+        end
+        prevY = curY
+    end
+end
+
+local function getCurrentBus()
+    local spawnedFolder = Workspace:FindFirstChild("SpawnedVehicles")
+    if not spawnedFolder then return nil end
+    for _, veh in ipairs(spawnedFolder:GetChildren()) do
+        local ownerAttr = veh:GetAttribute("Owner")
+        local ownerVal  = veh:FindFirstChild("Owner")
+        if (ownerAttr and tostring(ownerAttr) == LP.Name)
+        or (ownerVal  and tostring(ownerVal.Value) == LP.Name)
+        or veh.Name:find(LP.Name) then
+            return veh
+        end
+    end
+end
 
 for _, c in getconnections(LP.Idled) do
     pcall(c.Disable, c)
     pcall(c.Disconnect, c)
 end
+
 LP.Idled:Connect(function()
     if _G.AntiAFK then
         VirtualUser:CaptureController()
@@ -96,57 +206,16 @@ LP.Idled:Connect(function()
     end
 end)
 
-local function UnHeartBeat()
-    setthreadidentity(2)
-    local signals = { RunService.Heartbeat, RunService.Stepped }
-    pcall(function() table.insert(signals, RunService.RenderStepped) end)
-    for _, signal in ipairs(signals) do
-        pcall(function()
-            for _, conn in ipairs(getconnections(signal)) do
-                pcall(function()
-                    local fn = conn.Function
-                    if not fn then return end
-                    local ok, src = pcall(debug.info, fn, "s")
-                    if not ok or not src then return end
-                    local lsrc = src:lower()
-                    if lsrc:find("playfair")  or lsrc:find("fairplay")
-                    or lsrc:find("anticheat") or lsrc:find("anti_cheat")
-                    or lsrc:find("cheating")  or lsrc:find("detection") then
-                        if conn.Disable    then conn:Disable()
-                        elseif conn.Disconnect then conn:Disconnect() end
-                    end
-                end)
-            end
-        end)
-    end
-    if getgc and hookfunction and newcclosure then
-        for _, v in pairs(getgc(true)) do
-            if type(v) == "function" then
-                pcall(function()
-                    local ok, src = pcall(debug.info, v, "s")
-                    if ok and src then
-                        local lsrc = src:lower()
-                        if lsrc:find("playfair") or lsrc:find("fairplay") then
-                            hookfunction(v, newcclosure(function(...) return end))
-                        end
-                    end
-                end)
-            end
-        end
-    end
-    setthreadidentity(7)
-end
-
-task.delay(2,  UnHeartBeat)
-task.delay(10, UnHeartBeat)
-task.delay(30, UnHeartBeat)
-
 local kickedSelf     = true
 local checkedPlayers = {}
 
 local function isStaffMember(player)
-    if checkedPlayers[player.UserId] ~= nil then return checkedPlayers[player.UserId] end
-    local ok, result = pcall(function() return player:IsInGroup(STAFF_GROUP_ID) end)
+    if checkedPlayers[player.UserId] ~= nil then
+        return checkedPlayers[player.UserId]
+    end
+    local ok, result = pcall(function()
+        return player:IsInGroup(STAFF_GROUP_ID)
+    end)
     local inGroup = ok and result == true
     checkedPlayers[player.UserId] = inGroup
     return inGroup
@@ -159,8 +228,10 @@ local function kickSelfIfStaffPresent()
         if isStaffMember(p) then
             kickedSelf = true
             task.wait(0.2)
-            LP:Kick("\n[Projectsion]\nStaff member detected in server:\n"
-                .. p.Name .. " (Group " .. STAFF_GROUP_ID .. ")\nExiting safely.")
+            LP:Kick(
+                "\n[Projectsion]\nStaff member detected in server:\n"
+                .. p.Name .. " (Group " .. STAFF_GROUP_ID .. ")\nExiting safely."
+            )
             return
         end
     end
@@ -173,12 +244,17 @@ Players.PlayerAdded:Connect(function(p)
         if isStaffMember(p) then
             kickedSelf = true
             task.wait(0.2)
-            LP:Kick("\n[Projectsion]\nStaff member detected: " .. p.Name .. "\nExiting safely.")
+            LP:Kick(
+                "\n[Projectsion]\nStaff member detected: "
+                .. p.Name .. "\nExiting safely."
+            )
         end
     end)
 end)
 
-Players.PlayerRemoving:Connect(function(p) checkedPlayers[p.UserId] = nil end)
+Players.PlayerRemoving:Connect(function(p)
+    checkedPlayers[p.UserId] = nil
+end)
 
 task.spawn(function()
     while task.wait(8) do
@@ -209,36 +285,6 @@ local function SetStatus(text)
     if StatusLabel then StatusLabel:Set("Status: " .. text) end
 end
 
-local function zeroVelocity(model)
-    if not model then return end
-    pcall(function()
-        for _, p in ipairs(model:GetDescendants()) do
-            if p:IsA("BasePart") then
-                p.AssemblyLinearVelocity  = Vector3.zero
-                p.AssemblyAngularVelocity = Vector3.zero
-            end
-        end
-    end)
-end
-
-local function setAnchored(model, state)
-    if not model then return end
-    pcall(function()
-        for _, p in ipairs(model:GetDescendants()) do
-            if p:IsA("BasePart") then p.Anchored = state end
-        end
-    end)
-end
-
-local function setCollision(model, state)
-    if not model then return end
-    pcall(function()
-        for _, p in ipairs(model:GetDescendants()) do
-            if p:IsA("BasePart") then p.CanCollide = state end
-        end
-    end)
-end
-
 local function unlockVehicle()
     if lockedRootPart and lockedRootPart.Parent then
         lockedRootPart.Anchored               = false
@@ -246,292 +292,6 @@ local function unlockVehicle()
         lockedRootPart.AssemblyAngularVelocity = Vector3.zero
     end
     lockedRootPart = nil
-end
-
-local function lockRoot(rootPart)
-    if not rootPart or not rootPart.Parent then return end
-    rootPart.Anchored               = true
-    rootPart.AssemblyLinearVelocity  = Vector3.zero
-    rootPart.AssemblyAngularVelocity = Vector3.zero
-    lockedRootPart = rootPart
-end
-
-local function GetMyBus()
-    local spawnedFolder = workspace:FindFirstChild("SpawnedVehicles")
-    if not spawnedFolder then return nil end
-    for _, veh in ipairs(spawnedFolder:GetChildren()) do
-        local ownerAttr = veh:GetAttribute("Owner")
-        local ownerVal  = veh:FindFirstChild("Owner")
-        if (ownerAttr and tostring(ownerAttr) == LP.Name)
-        or (ownerVal  and tostring(ownerVal.Value) == LP.Name)
-        or veh.Name:find(LP.Name) then
-            return veh
-        end
-    end
-    return nil
-end
-
-local BUS_MAX_SPEED = 450
-local BUS_HOVER     = 8
-local BUS_ACCEL     = 150
-local BUS_BRAKE_D   = 100
-local BUS_BRAKE_P   = 0.75
-local BUS_BRAKE_J   = 120
-local BUS_ARRIVE    = 6
-local BUS_TURN      = 0.18
-
-local BUS_DOWN    = Vector3.new(0, -1000, 0)
-local BUS_OFFSETS = {
-    Vector3.new(0,  0,  0),
-    Vector3.new(0,  0,  12), Vector3.new(0,  0, -12),
-    Vector3.new(12, 0,  0),  Vector3.new(-12, 0,  0),
-}
-
-local busRayParams      = RaycastParams.new()
-busRayParams.FilterType = Enum.RaycastFilterType.Exclude
-local busLastRayBuild   = 0
-
-local function busBuildBlacklist()
-    local bl = {}
-    local char = LP.Character
-    if char then table.insert(bl, char) end
-    local bus = GetMyBus()
-    if bus then table.insert(bl, bus) end
-    return bl
-end
-
-local function busRefreshRay(force)
-    local now = os.clock()
-    if not force and now - busLastRayBuild < 0.5 then return end
-    busLastRayBuild = now
-    busRayParams.FilterDescendantsInstances = busBuildBlacklist()
-end
-
-local function busFindGroundY(origin)
-    busRefreshRay(false)
-    local highest = nil
-    for _, off in ipairs(BUS_OFFSETS) do
-        local r = workspace:Raycast(origin + off, BUS_DOWN, busRayParams)
-        if r and (not highest or r.Position.Y > highest) then highest = r.Position.Y end
-    end
-    return highest
-end
-
-local function busBrakeSpeedCap(d)
-    if d <= 0 then return 0 end
-    local a  = BUS_BRAKE_D * BUS_BRAKE_P
-    local r  = BUS_BRAKE_D / BUS_BRAKE_J
-    local ar = a * r
-    return math.max((-ar + math.sqrt(ar * ar + 8 * a * d)) / 2, 0)
-end
-
-local function busGetMovers(primary)
-    if not primary then return nil, nil end
-    local bv = primary:FindFirstChild("BUS_BV")
-    if not bv then
-        bv          = Instance.new("BodyVelocity")
-        bv.Name     = "BUS_BV"
-        bv.MaxForce = Vector3.new(1e9, 1e9, 1e9)
-        bv.Velocity = Vector3.zero
-        bv.Parent   = primary
-    end
-    local bg = primary:FindFirstChild("BUS_BG")
-    if not bg then
-        bg           = Instance.new("BodyGyro")
-        bg.Name      = "BUS_BG"
-        bg.MaxTorque = Vector3.new(1e9, 1e9, 1e9)
-        bg.P         = 3000
-        bg.D         = 500
-        bg.CFrame    = primary.CFrame
-        bg.Parent    = primary
-    end
-    return bv, bg
-end
-
-local isFlying = false
-
-local function flyToCheckpoint(targetPos)
-    local char = LP.Character or LP.CharacterAdded:Wait()
-    local hum  = char:FindFirstChildOfClass("Humanoid")
-
-    local targetModel = char
-    local primary     = char:FindFirstChild("HumanoidRootPart")
-
-    if hum and hum.SeatPart then
-        local veh = hum.SeatPart:FindFirstAncestorOfClass("Model")
-        if veh then
-            targetModel = veh
-            primary     = veh.PrimaryPart or veh:FindFirstChildWhichIsA("BasePart")
-        end
-    end
-    if not primary then return false end
-
-    local flatTarget = Vector3.new(targetPos.X, 0, targetPos.Z)
-    local flatNow    = Vector3.new(primary.Position.X, 0, primary.Position.Z)
-
-    if (flatNow - flatTarget).Magnitude <= BUS_ARRIVE then
-        zeroVelocity(targetModel)
-        setCollision(targetModel, true)
-        return true
-    end
-
-    isFlying = true
-
-    local noclipConn = RunService.Heartbeat:Connect(function()
-        pcall(function()
-            for _, p in ipairs(targetModel:GetDescendants()) do
-                if p:IsA("BasePart") then p.CanCollide = false end
-            end
-            for _, p in ipairs(char:GetDescendants()) do
-                if p:IsA("BasePart") then p.CanCollide = false end
-            end
-        end)
-    end)
-
-    pcall(function()
-        if targetModel.SetNetworkOwner then targetModel:SetNetworkOwner(LP) end
-    end)
-
-    busRefreshRay(true)
-    local bv, bg = busGetMovers(primary)
-    bv.MaxForce  = Vector3.new(1e9, 1e9, 1e9)
-    bv.Velocity  = Vector3.zero
-    zeroVelocity(targetModel)
-    bg.CFrame    = primary.CFrame
-
-    local curSpeed     = 0
-    local curDecel     = 0
-    local moveDir      = Vector3.zero
-    local smoothedLook = primary.CFrame
-    local minDist      = math.huge
-    local reached      = false
-    local maxSpd       = math.min(TWEEN_SPEED, BUS_MAX_SPEED)
-
-    while _G.AutoFull do
-        local dt = math.clamp(RunService.Heartbeat:Wait(), 0.005, 0.1)
-        if not bv.Parent or not bg.Parent then break end
-
-        local pos      = primary.Position
-        local flatPos  = Vector3.new(pos.X, 0, pos.Z)
-        local toTarget = flatTarget - flatPos
-        local flatDist = toTarget.Magnitude
-
-        if flatDist < minDist then minDist = flatDist end
-        local passed = (minDist < BUS_ARRIVE) and (flatDist > minDist + 3)
-        if flatDist <= BUS_ARRIVE or passed then reached = true; break end
-
-        local dirTo   = toTarget / flatDist
-        local cap     = math.max(busBrakeSpeedCap(flatDist - 1), 4)
-        local desired = math.min(maxSpd, cap)
-
-        if desired >= curSpeed then
-            curDecel = 0
-            curSpeed = math.min(curSpeed + BUS_ACCEL * dt, desired)
-        else
-            curDecel = math.min(curDecel + BUS_BRAKE_J * dt, BUS_BRAKE_D)
-            curSpeed = math.max(curSpeed - curDecel * dt, desired)
-        end
-
-        moveDir      = dirTo
-        local velH   = moveDir * curSpeed
-        local gY     = busFindGroundY(pos)
-        local aheadY = busFindGroundY(pos + dirTo * math.min(curSpeed * 0.25, 40))
-        local slopeY = math.max(gY or -math.huge, aheadY or -math.huge)
-        local hoverY = (slopeY ~= -math.huge) and (slopeY + BUS_HOVER) or pos.Y
-        local yVel   = math.clamp((hoverY - pos.Y) * 6, -40, 60)
-        bv.Velocity  = Vector3.new(velH.X, yVel, velH.Z)
-
-        if curSpeed > 1 then
-            local wantLook = CFrame.lookAt(pos, pos + Vector3.new(velH.X, 0, velH.Z))
-            smoothedLook   = smoothedLook:Lerp(wantLook, BUS_TURN)
-            bg.CFrame      = smoothedLook
-        end
-    end
-
-    noclipConn:Disconnect()
-    isFlying = false
-
-    if bv.Parent then bv.Velocity = Vector3.zero end
-    local cleanBV = primary:FindFirstChild("BUS_BV")
-    local cleanBG = primary:FindFirstChild("BUS_BG")
-    if cleanBV then cleanBV:Destroy() end
-    if cleanBG then cleanBG:Destroy() end
-
-    zeroVelocity(targetModel)
-    if reached then setCollision(targetModel, true) end
-
-    return reached
-end
-
-RunService.Heartbeat:Connect(function()
-    if not _G.AutoFull or not isFlying then return end
-    pcall(function()
-        local char = LP.Character
-        if char then
-            for _, p in ipairs(char:GetDescendants()) do
-                if p:IsA("BasePart") then p.CanCollide = false end
-            end
-        end
-        local bus = GetMyBus()
-        if bus then
-            for _, p in ipairs(bus:GetDescendants()) do
-                if p:IsA("BasePart") then p.CanCollide = false end
-            end
-        end
-    end)
-end)
-
-local function getActiveModel()
-    local char = LP.Character
-    if not char then return nil, nil end
-    local hum = char:FindFirstChildOfClass("Humanoid")
-    local targetModel = char
-    if hum and hum.SeatPart then
-        local veh = hum.SeatPart:FindFirstAncestorOfClass("Model")
-        if veh then targetModel = veh end
-    end
-    local rootPart = targetModel.PrimaryPart or targetModel:FindFirstChildWhichIsA("BasePart")
-    return targetModel, rootPart
-end
-
-local function snapTween(targetModel, rootPart, snapCF)
-    local tweenInfo = TweenInfo.new(0.35, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
-    local tween     = TweenService:Create(rootPart, tweenInfo, { CFrame = snapCF })
-    tween:Play()
-    tween.Completed:Wait()
-    zeroVelocity(targetModel)
-end
-
-local function moveTo(targetPart)
-    if not targetPart then return end
-    unlockVehicle()
-    isMovingToCheckpoint = true
-
-    local targetPos = targetPart.Position + Vector3.new(0, 3, 0)
-    flyToCheckpoint(targetPos)
-
-    if not _G.AutoFull then
-        isMovingToCheckpoint = false
-        return
-    end
-
-    local targetModel, rootPart = getActiveModel()
-    if not targetModel or not rootPart then
-        isMovingToCheckpoint = false
-        return
-    end
-
-    zeroVelocity(targetModel)
-
-    local snapCF = targetPart.CFrame + Vector3.new(0, 3, 0)
-    snapTween(targetModel, rootPart, snapCF)
-
-    task.wait(2)
-
-    lockRoot(rootPart)
-
-    task.wait(0.1)
-    isMovingToCheckpoint = false
 end
 
 for _, car in pairs(OwnedCarsFolder:GetChildren()) do
@@ -551,12 +311,9 @@ if ClientData and ClientData.CarData_Cars then
 end
 
 local TP_Locations = {
-    ["Dealership"]    = CFrame.new(19830.625,  266.913116,  -27910.4844,
-                         0.999847949, 0, 0.017436387, 0, 1, 0, -0.017436387, 0, 0.999847949),
-    ["Modifikasi"]    = CFrame.new(12035.499,  -21.3362789,  12740.0605,
-                        -0.573599219, 0, 0.81913656,  0, 1, 0, -0.81913656,  0, -0.573599219),
-    ["Teleport City"] = CFrame.new(21795.2461, 292.439026,  -40055.918,
-                         0.707134247, 0, -0.707079291, 0, 1, 0, 0.707079291, 0, 0.707134247),
+    ["Dealership"]    = CFrame.new(19830.625,  266.913116,  -27910.4844,  0.999847949, 0,  0.017436387, 0, 1, 0, -0.017436387, 0,  0.999847949),
+    ["Modifikasi"]    = CFrame.new(12035.499,  -21.3362789,  12740.0605, -0.573599219, 0,  0.81913656,  0, 1, 0, -0.81913656,  0, -0.573599219),
+    ["Teleport City"] = CFrame.new(21795.2461, 292.439026,  -40055.918,   0.707134247, 0, -0.707079291, 0, 1, 0,  0.707079291, 0,  0.707134247),
 }
 
 local function buildLabelForKey(key)
@@ -603,24 +360,33 @@ fetchRoutes()
 
 local function prepareVehicle()
     Remotes.SpawnCar:FireServer(_G.SelectedBus)
-    task.wait(2)
-    local spawnedFolder = workspace:FindFirstChild("SpawnedVehicles")
+
+    local spawnedFolder = Workspace:FindFirstChild("SpawnedVehicles")
     if not spawnedFolder then return end
-    local bus = nil
-    for _, veh in ipairs(spawnedFolder:GetChildren()) do
-        local ownerAttr = veh:GetAttribute("Owner")
-        local ownerVal  = veh:FindFirstChild("Owner")
-        if (ownerAttr and tostring(ownerAttr) == LP.Name)
-        or (ownerVal  and tostring(ownerVal.Value) == LP.Name)
-        or veh.Name:find(LP.Name) then
-            bus = veh; break
+
+    local bus     = nil
+    local deadline = tick() + 8
+    while tick() < deadline and not bus do
+        task.wait(0.2)
+        for _, veh in ipairs(spawnedFolder:GetChildren()) do
+            local ownerAttr = veh:GetAttribute("Owner")
+            local ownerVal  = veh:FindFirstChild("Owner")
+            if (ownerAttr and tostring(ownerAttr) == LP.Name)
+            or (ownerVal  and tostring(ownerVal.Value) == LP.Name)
+            or veh.Name:find(LP.Name) then
+                bus = veh; break
+            end
         end
     end
+
     if not bus then
         local vehicles = spawnedFolder:GetChildren()
         bus = vehicles[#vehicles]
     end
     if not bus then return end
+
+    waitForBusGrounded(bus)
+    anchorModel(bus, true)
 
     local seat = bus:FindFirstChild("DriveSeat", true)
     if seat then
@@ -631,15 +397,14 @@ local function prepareVehicle()
         local prompt = seat:FindFirstChildWhichIsA("ProximityPrompt", true)
                     or bus:FindFirstChildWhichIsA("ProximityPrompt", true)
         if prompt and fireproximityprompt then fireproximityprompt(prompt) end
+        task.wait(0.5)
     end
 
-    task.wait(1)
-    local seatedBus = GetMyBus()
-    if seatedBus then zeroVelocity(seatedBus) end
+    anchorModel(bus, true)
 end
 
 local function getPart(name, folderName)
-    local folder = workspace:WaitForChild(folderName, 5)
+    local folder = Workspace:WaitForChild(folderName, 5)
     if not folder then return nil end
     local part = folder:FindFirstChild(name, true)
     if not part then
@@ -649,13 +414,174 @@ local function getPart(name, folderName)
     return part
 end
 
+local function moveTo(targetPart)
+    if not targetPart then return end
+    unlockVehicle()
+
+    local char = LP.Character or LP.CharacterAdded:Wait()
+    local bus  = getCurrentBus()
+
+    local rawPos   = targetPart.Position
+    local ignoreSet = bus and {bus} or {}
+    local surfaceY  = groundYAt(rawPos, ignoreSet)
+    local halfH     = bus and busHalfHeight(bus) or 2
+    local landY     = surfaceY + halfH + BUS_CLEARANCE
+    local targetCF  = CFrame.new(rawPos.X, landY, rawPos.Z)
+                    * (targetPart.CFrame - targetPart.CFrame.Position)
+
+    if bus then
+        anchorModel(bus, true)
+
+        local startCF  = bus:GetPivot()
+        local distance = (targetCF.Position - startCF.Position).Magnitude
+        local duration = math.max(distance / TWEEN_SPEED, 0.1)
+        local elapsed  = 0
+
+        local noclipConn = RunService.Stepped:Connect(function()
+            for _, p in ipairs(bus:GetDescendants()) do
+                if p:IsA("BasePart") then
+                    p.CanCollide              = false
+                    p.AssemblyLinearVelocity  = Vector3.zero
+                    p.AssemblyAngularVelocity = Vector3.zero
+                end
+            end
+            for _, p in ipairs(char:GetDescendants()) do
+                if p:IsA("BasePart") then
+                    p.CanCollide              = false
+                    p.AssemblyLinearVelocity  = Vector3.zero
+                    p.AssemblyAngularVelocity = Vector3.zero
+                end
+            end
+        end)
+
+        while elapsed < duration do
+            if not _G.AutoFull then break end
+            local dt = RunService.Heartbeat:Wait()
+            elapsed  = elapsed + dt
+            local alpha   = math.min(elapsed / duration, 1)
+            local lerpPos = startCF:Lerp(targetCF, alpha).Position
+
+            local dir3D = (targetCF.Position - startCF.Position).Unit
+            local probeOrigin = Vector3.new(
+                lerpPos.X + dir3D.X * STEP_RAY_AHEAD,
+                lerpPos.Y + 20,
+                lerpPos.Z + dir3D.Z * STEP_RAY_AHEAD
+            )
+            local probeParams = RaycastParams.new()
+            probeParams.FilterType                    = Enum.RaycastFilterType.Exclude
+            probeParams.FilterDescendantsInstances    = {bus}
+            local probe  = Workspace:Raycast(probeOrigin, Vector3.new(0, -RAY_DOWN_DIST, 0), probeParams)
+            local probeY = probe and probe.Position.Y or lerpPos.Y
+            local safeY  = math.max(lerpPos.Y, probeY + halfH + BUS_CLEARANCE)
+            local stepCF = CFrame.new(lerpPos.X, safeY, lerpPos.Z)
+                         * (startCF - startCF.Position)
+
+            bus:PivotTo(stepCF)
+            for _, p in ipairs(bus:GetDescendants()) do
+                if p:IsA("BasePart") then
+                    p.AssemblyLinearVelocity  = Vector3.zero
+                    p.AssemblyAngularVelocity = Vector3.zero
+                end
+            end
+        end
+
+        local finalSurfY = groundYAt(targetCF.Position, {bus})
+        local finalY     = finalSurfY + halfH + BUS_CLEARANCE
+        bus:PivotTo(CFrame.new(targetCF.Position.X, finalY, targetCF.Position.Z)
+                  * (targetCF - targetCF.Position))
+
+        noclipConn:Disconnect()
+
+        for _, p in ipairs(bus:GetDescendants()) do
+            if p:IsA("BasePart") then
+                p.CanCollide              = true
+                p.AssemblyLinearVelocity  = Vector3.zero
+                p.AssemblyAngularVelocity = Vector3.zero
+            end
+        end
+        for _, p in ipairs(char:GetDescendants()) do
+            if p:IsA("BasePart") then p.CanCollide = true end
+        end
+
+        task.wait(0.5)
+        anchorModel(bus, true)
+
+        local root = char:FindFirstChild("HumanoidRootPart")
+        local seat = bus:FindFirstChild("DriveSeat", true)
+        if root and seat then
+            root.CFrame = seat.CFrame + Vector3.new(0, 2, 0)
+        end
+    else
+        local rootPart = char:FindFirstChild("HumanoidRootPart")
+        if not rootPart then return end
+
+        local surfY   = groundYAt(rawPos, {})
+        local charCF  = CFrame.new(rawPos.X, surfY + 3, rawPos.Z)
+        local startCF = rootPart.CFrame
+        local distance = (charCF.Position - startCF.Position).Magnitude
+        local duration = math.max(distance / TWEEN_SPEED, 0.1)
+        local elapsed  = 0
+
+        rootPart.Anchored = true
+
+        local noclipConn = RunService.Stepped:Connect(function()
+            for _, p in ipairs(char:GetDescendants()) do
+                if p:IsA("BasePart") then
+                    p.CanCollide              = false
+                    p.AssemblyLinearVelocity  = Vector3.zero
+                    p.AssemblyAngularVelocity = Vector3.zero
+                end
+            end
+        end)
+
+        while elapsed < duration do
+            if not _G.AutoFull then break end
+            local dt = RunService.Heartbeat:Wait()
+            elapsed  = elapsed + dt
+            local alpha   = math.min(elapsed / duration, 1)
+            local lerpPos = startCF:Lerp(charCF, alpha).Position
+
+            local probeParams = RaycastParams.new()
+            probeParams.FilterType                    = Enum.RaycastFilterType.Exclude
+            probeParams.FilterDescendantsInstances    = {char}
+            local probe  = Workspace:Raycast(
+                Vector3.new(lerpPos.X, lerpPos.Y + 20, lerpPos.Z),
+                Vector3.new(0, -RAY_DOWN_DIST, 0),
+                probeParams
+            )
+            local safeY = probe and (probe.Position.Y + 3) or lerpPos.Y
+            rootPart.CFrame = CFrame.new(lerpPos.X, math.max(lerpPos.Y, safeY), lerpPos.Z)
+        end
+
+        rootPart.CFrame = charCF
+        noclipConn:Disconnect()
+
+        for _, p in ipairs(char:GetDescendants()) do
+            if p:IsA("BasePart") and p.Name ~= "HumanoidRootPart" then
+                p.CanCollide = true
+            end
+        end
+
+        task.wait(0.8)
+        rootPart.Anchored                = false
+        rootPart.AssemblyLinearVelocity  = Vector3.zero
+        rootPart.AssemblyAngularVelocity = Vector3.zero
+        task.wait(0.25)
+        rootPart.Anchored                = true
+        rootPart.AssemblyLinearVelocity  = Vector3.zero
+        rootPart.AssemblyAngularVelocity = Vector3.zero
+        lockedRootPart = rootPart
+    end
+end
+
 local function startJob()
     if jobStarted then return end
     if SelectedRouteKey == "" then SetStatus("No route selected."); return end
     SetStatus("Preparing vehicle...")
     prepareVehicle()
-    task.wait(2)
+    task.wait(1)
     if not _G.AutoFull then return end
+    UnHeartBeat()
     SetStatus("Invoke job: " .. SelectedRouteKey)
     local res = Remotes:WaitForChild("StartBusJob"):InvokeServer(SelectedRouteKey, nil)
     if type(res) == "table" and res.success and res.nextCheckpointPartName then
@@ -683,7 +609,7 @@ local function doCycleReset()
     task.wait(3)
     if not _G.AutoFull then isCycleResetting = false; return end
     SetStatus("Destroying bus...")
-    local bus = GetMyBus()
+    local bus = getCurrentBus()
     if bus then bus:Destroy() end
     task.wait(0.5)
     if not _G.AutoFull then isCycleResetting = false; return end
@@ -703,18 +629,6 @@ StatsFolder.Uang:GetPropertyChangedSignal("Value"):Connect(function()
     if newMoney > lastMoney then
         local income = newMoney - lastMoney
         pendingIncome = pendingIncome + income
-        if not isWebhookRunning and _G.WebhookURL ~= "" and _G.WebhookEnabled then
-            isWebhookRunning = true
-            task.spawn(function()
-                while isWebhookRunning do
-                    task.wait(65)
-                    if pendingIncome > 0 and _G.WebhookURL ~= "" and _G.WebhookEnabled then
-                        pendingIncome = 0
-                    end
-                    if not _G.AutoFull then isWebhookRunning = false end
-                end
-            end)
-        end
         if _G.AutoFull and not isCycleResetting and income >= INCOME_THRESHOLD then
             task.spawn(doCycleReset)
         end
@@ -724,7 +638,7 @@ end)
 
 task.spawn(function()
     while task.wait(0.5) do
-        if not _G.AutoFull or isRecovering or isCycleResetting or isMovingToCheckpoint then continue end
+        if not _G.AutoFull or isRecovering or isCycleResetting then continue end
         if lastCheckpointName == "" then continue end
         local detected = false
         pcall(function()
@@ -743,12 +657,8 @@ task.spawn(function()
             isRecovering = true
             SetStatus("Off-track — recovering to checkpoint...")
             local part = getPart(lastCheckpointName, lastCheckpointFolder)
-            if part then
-                isMovingToCheckpoint = true
-                moveTo(part)
-                isMovingToCheckpoint = false
-            end
-            task.wait(1.5)
+            if part then moveTo(part) end
+            task.wait(1)
             isRecovering = false
             SetStatus("Recovered — continuing...")
         end
@@ -757,13 +667,9 @@ end)
 
 Remotes:WaitForChild("BusJobUpdate").OnClientEvent:Connect(function(action, data)
     if not _G.AutoFull then return end
-
     if action == "StartCheckpointWait" then
-        isWaitingInZone = true
-        SetStatus("Waiting in zone...")
-        return
+        isWaitingInZone = true; SetStatus("Waiting in zone..."); return
     end
-
     if action == "JobSuccess" or action == "JobCancelled" then
         isWaitingInZone    = false
         jobStarted         = false
@@ -773,18 +679,14 @@ Remotes:WaitForChild("BusJobUpdate").OnClientEvent:Connect(function(action, data
         if _G.AutoFull then startJob() end
         return
     end
-
     if type(data) ~= "table" then return end
-
     local isFinal    = (action == "FinalDestination" or data.isFinalDestination)
     local targetName = isFinal and data.endTriggerPartName
                     or (data.nextCheckpointPartName or data.checkpointPartName)
     local folder     = isFinal and "BusJobEndTriggers" or "Checkpoints"
-
     if targetName then
         lastCheckpointName   = targetName
         lastCheckpointFolder = folder
-
         task.spawn(function()
             isWaitingInZone = false
             if isFinal then
@@ -817,43 +719,6 @@ Remotes:WaitForChild("BusJobUpdate").OnClientEvent:Connect(function(action, data
         end)
     end
 end)
-
-local function getAvatar()
-    return "https://www.roblox.com/headshot-thumbnail/image?userId="
-        .. LP.UserId .. "&width=420&height=420&format=png"
-end
-
-local function sendWebhook(income)
-    if _G.WebhookURL == "" or not _G.WebhookURL:find("discord.com") then return end
-    _G.CycleCount   = _G.CycleCount + 1
-    _G.TotalEarning = _G.TotalEarning + income
-    local http_request = request or http_request
-        or (syn and syn.request) or (fluxus and fluxus.request)
-    local routeDisplay = (RouteData[SelectedRouteKey] and RouteData[SelectedRouteKey].DisplayName)
-                      or SelectedRouteKey
-    local embed = {
-        ["author"] = { ["name"] = "Projectsion Webhook", ["icon_url"] = getAvatar() },
-        ["title"]  = "Bus Route Completed",
-        ["color"]  = 0xFFFFFF,
-        ["fields"] = {
-            { ["name"] = "Player",        ["value"] = LP.Name,                          ["inline"] = false },
-            { ["name"] = "Cycle Income",  ["value"] = formatRP(income),                 ["inline"] = false },
-            { ["name"] = "Route",         ["value"] = routeDisplay,                     ["inline"] = false },
-            { ["name"] = "Current Money", ["value"] = formatRP(StatsFolder.Uang.Value), ["inline"] = false },
-            { ["name"] = "Total Earning", ["value"] = formatRP(_G.TotalEarning),        ["inline"] = false },
-            { ["name"] = "Cycle Count",   ["value"] = tostring(_G.CycleCount),          ["inline"] = false },
-            { ["name"] = "Running Time",  ["value"] = getRunningTime(),                 ["inline"] = false },
-        },
-        ["footer"] = { ["text"] = "Made By Projectsion | " .. os.date("%m/%d/%Y %I:%M %p") }
-    }
-    local payload = HttpService:JSONEncode({ ["username"] = "Projectsion Reports", ["embeds"] = { embed } })
-    if http_request then
-        pcall(function()
-            http_request({ Url = _G.WebhookURL, Method = "POST",
-                Headers = { ["Content-Type"] = "application/json" }, Body = payload })
-        end)
-    end
-end
 
 task.spawn(function()
     while task.wait(1) do
@@ -889,18 +754,17 @@ MainTab:CreateToggle({
     Callback     = function(Value)
         _G.AutoFull = Value
         if Value then
-            isWaitingInZone      = false
-            jobStarted           = false
-            isCycleResetting     = false
-            isMovingToCheckpoint = false
+            isWaitingInZone  = false
+            jobStarted       = false
+            isCycleResetting = false
+            UnHeartBeat()
             task.spawn(startJob)
         else
             unlockVehicle()
-            isWaitingInZone      = false
-            jobStarted           = false
-            isCycleResetting     = false
-            isMovingToCheckpoint = false
-            lastCheckpointName   = ""
+            isWaitingInZone    = false
+            jobStarted         = false
+            isCycleResetting   = false
+            lastCheckpointName = ""
             SetStatus("Idle")
         end
     end,
@@ -954,8 +818,7 @@ MainTab:CreateToggle({
             task.spawn(function()
                 while _G.AutoKickEnabled do
                     if TargetUang > 0 and StatsFolder.Uang.Value >= TargetUang then
-                        LP:Kick("\n[Projectsion]\nTarget reached!\nTotal: Rp "
-                            .. formatRS(StatsFolder.Uang.Value))
+                        LP:Kick("\n[Projectsion]\nTarget reached!\nTotal: Rp " .. formatRS(StatsFolder.Uang.Value))
                         break
                     end
                     task.wait(2)
@@ -967,6 +830,7 @@ MainTab:CreateToggle({
 
 local RouteTab = Window:CreateTab("Routes", "map-pin")
 RouteTab:CreateSection("Select Bus Route")
+
 RouteTab:CreateParagraph({
     Title   = "Route Info",
     Content = "Routes sorted by reward (highest first). Refresh to reload.",
@@ -994,14 +858,6 @@ local RouteDropdown = RouteTab:CreateDropdown({
                 )
             end
             SetStatus("Route: " .. (info.DisplayName or key))
-            Rayfield:Notify({
-                Title    = "Route Selected",
-                Content  = (info.DisplayName or key)
-                        .. "\nReward: " .. formatRP(info.Reward or 0)
-                        .. "\nCheckpoints: " .. tostring(info.TotalCheckpoints or "?"),
-                Duration = 4,
-                Image    = "map-pin",
-            })
         end
     end,
 })
@@ -1022,19 +878,9 @@ RouteTab:CreateButton({
         if fetchRoutes() then
             local newOpts = buildRouteOptions()
             RouteDropdown:Set(newOpts)
-            if RouteRewardLabel and SelectedRouteKey ~= "" and RouteData[SelectedRouteKey] then
-                local info = RouteData[SelectedRouteKey]
-                RouteRewardLabel:Set(
-                    "Selected: " .. (info.DisplayName or SelectedRouteKey)
-                    .. "  |  Reward: " .. formatRP(info.Reward or 0)
-                    .. "  |  " .. tostring(info.TotalCheckpoints or "?") .. " checkpoints"
-                )
-            end
-            Rayfield:Notify({ Title = "Routes Refreshed",
-                Content = tostring(#RouteSortedKeys) .. " routes loaded.", Duration = 3, Image = "refresh-cw" })
+            Rayfield:Notify({ Title = "Routes Refreshed", Content = tostring(#RouteSortedKeys) .. " routes loaded.", Duration = 3, Image = "refresh-cw" })
         else
-            Rayfield:Notify({ Title = "Fetch Failed",
-                Content = "Could not reach GetAvailableBusRoutes.", Duration = 4, Image = "alert-triangle" })
+            Rayfield:Notify({ Title = "Fetch Failed", Content = "Could not reach GetAvailableBusRoutes.", Duration = 4, Image = "alert-triangle" })
         end
     end,
 })
@@ -1082,8 +928,7 @@ ConfigTab:CreateToggle({
     Callback     = function(Value)
         _G.WebhookEnabled = Value
         if Value and (_G.WebhookURL == "" or not _G.WebhookURL:find("discord.com")) then
-            Rayfield:Notify({ Title = "Webhook Error",
-                Content = "Enter a valid Discord Webhook URL first!", Duration = 5, Image = "alert-triangle" })
+            Rayfield:Notify({ Title = "Webhook Error", Content = "Enter a valid Discord Webhook URL first!", Duration = 5, Image = "alert-triangle" })
         end
     end,
 })
@@ -1118,22 +963,31 @@ SafetyTab:CreateButton({
     Name     = "Scan Now",
     Callback = function()
         if not _G.AutoKickEnabled then
-            Rayfield:Notify({ Title = "Detection Off",
-                Content = "Enable the toggle first.", Duration = 3, Image = "alert-triangle" })
+            Rayfield:Notify({ Title = "Detection Off", Content = "Enable the toggle first.", Duration = 3, Image = "alert-triangle" })
             return
         end
         kickSelfIfStaffPresent()
-        Rayfield:Notify({ Title = "Scan Complete",
-            Content = "No staff members found.", Duration = 3, Image = "shield" })
+        Rayfield:Notify({ Title = "Scan Complete", Content = "No staff members found.", Duration = 3, Image = "shield" })
+    end,
+})
+
+SafetyTab:CreateSection("Playfab Bypass")
+
+SafetyTab:CreateButton({
+    Name     = "Re-run UnHeartBeat",
+    Callback = function()
+        UnHeartBeat()
+        Rayfield:Notify({ Title = "UnHeartBeat", Content = "Playfab detection heartbeats disconnected.", Duration = 3, Image = "shield" })
     end,
 })
 
 local StatsTab = Window:CreateTab("Stats", "trending-up")
 StatsTab:CreateSection("Info Farm")
-StatusLabel  = StatsTab:CreateLabel("Status: Waiting",                   "clock")
-UangLabel    = StatsTab:CreateLabel("Uang: Rp " .. formatRS(StartUang),  "banknote")
-EarningLabel = StatsTab:CreateLabel("Earning: Rp 0",                     "coins")
-TimeLabel    = StatsTab:CreateLabel("Time: 00:00:00",                     "timer")
+StatusLabel  = StatsTab:CreateLabel("Status: Waiting",                    "clock")
+UangLabel    = StatsTab:CreateLabel("Uang: Rp " .. formatRS(StartUang),   "banknote")
+EarningLabel = StatsTab:CreateLabel("Earning: Rp 0",                       "coins")
+TimeLabel    = StatsTab:CreateLabel("Time: 00:00:00",                       "timer")
+
 StatsTab:CreateSection("System Info")
 FPSLabel  = StatsTab:CreateLabel("FPS: Scanning...",  "monitor")
 PingLabel = StatsTab:CreateLabel("Ping: Scanning...", "wifi")
@@ -1163,7 +1017,7 @@ MoreTab:CreateSection("Visual & Performance")
 MoreTab:CreateButton({
     Name     = "Hide All Names",
     Callback = function()
-        for _, v in pairs(workspace:GetDescendants()) do
+        for _, v in pairs(Workspace:GetDescendants()) do
             if v:IsA("BillboardGui") then v:Destroy() end
         end
         SetStatus("Names Hidden")
@@ -1189,7 +1043,7 @@ MoreTab:CreateToggle({
 MoreTab:CreateButton({
     Name     = "FPS Boost",
     Callback = function()
-        for _, v in pairs(workspace:GetDescendants()) do
+        for _, v in pairs(Workspace:GetDescendants()) do
             if v:IsA("Part") or v:IsA("UnionOperation") or v:IsA("MeshPart") then
                 v.Material = Enum.Material.SmoothPlastic
             elseif v:IsA("Decal") or v:IsA("Texture") then
@@ -1260,15 +1114,15 @@ MoreTab:CreateButton({
     Name     = "Open Selected Menu",
     Callback = function()
         if SelectedAction == "Dealership" then
-            local p = workspace:FindFirstChild("BigBus_DealershipPart")
-                   and workspace.BigBus_DealershipPart:FindFirstChild("ProximityPrompt")
+            local p = Workspace:FindFirstChild("BigBus_DealershipPart")
+                   and Workspace.BigBus_DealershipPart:FindFirstChild("ProximityPrompt")
             if p then fireproximityprompt(p) end
         elseif SelectedAction == "Modifikasi" then
-            local p = workspace.Modif.ModificationTriggerPart:FindFirstChild("ProximityPrompt")
+            local p = Workspace.Modif.ModificationTriggerPart:FindFirstChild("ProximityPrompt")
             if p then fireproximityprompt(p) end
         elseif SelectedAction == "Teleport City" then
-            local p = workspace:FindFirstChild("Telportpart")
-                   and workspace.Telportpart:FindFirstChild("ProximityPrompt")
+            local p = Workspace:FindFirstChild("Telportpart")
+                   and Workspace.Telportpart:FindFirstChild("ProximityPrompt")
             if p then fireproximityprompt(p) end
         end
         SetStatus("Opening " .. SelectedAction)
