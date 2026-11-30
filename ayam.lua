@@ -1,701 +1,1301 @@
--- AutoBarista-Jakarta + WindUI  |  Lua 5.1 / Roblox executor
--- WindUI: https://raw.githubusercontent.com/Footagesus/WindUI/main/dist/main.lua
+local Rayfield = loadstring(game:HttpGet('https://sirius.menu/rayfield'))()
 
-if not game:IsLoaded() then game.Loaded:Wait() end
+local Window = Rayfield:CreateWindow({
+    Name             = "Projectsion | Bus Explorer Indonesia",
+    LoadingTitle     = "Bus Explorer Indonesia",
+    LoadingSubtitle  = "by .projectsion",
+    Theme            = "Default",
+    ConfigurationSaving = { Enabled = true, FileName = "VoidlineConfig" },
+    KeySystem = false,
+})
 
---=====================================================================
--- 1) SERVICES & VARIABLES
---=====================================================================
-local RS         = game:GetService("ReplicatedStorage")
-local Players    = game:GetService("Players")
-local VIM        = game:GetService("VirtualInputManager")
-local RunService = game:GetService("RunService")
-local StarterGui = game:GetService("StarterGui")
+local VirtualUser     = game:GetService("VirtualUser")
+local Players         = game:GetService("Players")
+local RunService      = game:GetService("RunService")
+local HttpService     = game:GetService("HttpService")
 
-local remotes   = RS:WaitForChild("NetworkContainer", 30):WaitForChild("RemoteEvents", 30)
-local JobRemote = remotes:WaitForChild("Job", 30)
-local NpcDialog = remotes:WaitForChild("NpcDialog", 30)
-local lp        = Players.LocalPlayer
-local PlayerGui = lp:WaitForChild("PlayerGui")
+local LP              = Players.LocalPlayer
+local Remotes         = game:GetService("ReplicatedStorage"):WaitForChild("Remotes")
+local StatsFolder     = LP:WaitForChild("PlayerData")
+local OwnedCarsFolder = StatsFolder:WaitForChild("OwnedCars")
+local CarData         = Remotes.GetClientCustomizationData:InvokeServer()
+local StartUang       = StatsFolder.Uang.Value
+local StartTime       = os.time()
 
-if not NpcDialog then
-    warn("[auto] RemoteEvents.NpcDialog tidak ada (bukan map Jakarta?) - script berhenti")
+_G.AutoFull        = false
+_G.AntiAFK         = true
+_G.AutoRejoin      = false
+_G.blackscreen     = false
+_G.HideChar        = false
+_G.SelectedBus     = ""
+_G.WebhookURL      = ""
+_G.TotalEarning    = 0
+_G.CycleCount      = 0
+_G.StartTime       = os.time()
+_G.AutoKickEnabled = false
+_G.WebhookEnabled  = false
+
+local TWEEN_SPEED      = 100
+local ARRIVE_DELAY     = 60
+local INCOME_THRESHOLD = 30_000_000
+local STAFF_GROUP_ID   = 269201883
+
+local isWaitingInZone      = false
+local jobStarted           = false
+local TargetUang           = 0
+local lastMoney            = StatsFolder.Uang.Value
+local SelectedBusToBuy     = ""
+local CarListData          = {}
+local pendingIncome        = 0
+local SelectedAction       = "Dealership"
+local SelectedTP           = "Dealership"
+local isWebhookRunning     = false
+local busOptions           = {}
+local isCycleResetting     = false
+local lockedRootPart       = nil
+local isMovingToCheckpoint = false
+
+local lastCheckpointName   = ""
+local lastCheckpointFolder = "Checkpoints"
+local isRecovering         = false
+
+local RouteData        = {}
+local RouteSortedKeys  = {}
+local SelectedRouteKey = ""
+local LabelToKey       = {}
+
+local StatusLabel, UangLabel, EarningLabel, TimeLabel, FPSLabel, PingLabel
+local RouteRewardLabel
+
+local BlackScreen        = Instance.new("ScreenGui")
+BlackScreen.Name         = "ProjectsionBlackout"
+BlackScreen.Parent       = game:GetService("CoreGui")
+BlackScreen.DisplayOrder = -1
+BlackScreen.Enabled      = false
+
+local BSFrame            = Instance.new("Frame")
+BSFrame.Parent           = BlackScreen
+BSFrame.BackgroundColor3 = Color3.fromRGB(0, 0, 0)
+BSFrame.Size             = UDim2.new(1.5, 0, 1.5, 0)
+BSFrame.Position         = UDim2.new(-0.25, 0, -0.25, 0)
+BSFrame.BorderSizePixel  = 0
+
+task.spawn(function()
+    while task.wait(0.5) do BlackScreen.Enabled = _G.blackscreen end
+end)
+
+for _, c in getconnections(LP.Idled) do
+    pcall(c.Disable, c)
+    pcall(c.Disconnect, c)
+end
+LP.Idled:Connect(function()
+    if _G.AntiAFK then
+        VirtualUser:CaptureController()
+        VirtualUser:ClickButton2(Vector2.zero)
+    end
+end)
+
+local function UnHeartBeat()
+    setthreadidentity(2)
+    local signals = { RunService.Heartbeat, RunService.Stepped }
+    pcall(function() table.insert(signals, RunService.RenderStepped) end)
+    for _, signal in ipairs(signals) do
+        pcall(function()
+            for _, conn in ipairs(getconnections(signal)) do
+                pcall(function()
+                    local fn = conn.Function
+                    if not fn then return end
+                    local ok, src = pcall(debug.info, fn, "s")
+                    if not ok or not src then return end
+                    local lsrc = src:lower()
+                    if lsrc:find("playfair")  or lsrc:find("fairplay")
+                    or lsrc:find("anticheat") or lsrc:find("anti_cheat")
+                    or lsrc:find("cheating")  or lsrc:find("detection") then
+                        if conn.Disable    then conn:Disable()
+                        elseif conn.Disconnect then conn:Disconnect() end
+                    end
+                end)
+            end
+        end)
+    end
+    if getgc and hookfunction and newcclosure then
+        for _, v in pairs(getgc(true)) do
+            if type(v) == "function" then
+                pcall(function()
+                    local ok, src = pcall(debug.info, v, "s")
+                    if ok and src then
+                        local lsrc = src:lower()
+                        if lsrc:find("playfair") or lsrc:find("fairplay") then
+                            hookfunction(v, newcclosure(function(...) return end))
+                        end
+                    end
+                end)
+            end
+        end
+    end
+    setthreadidentity(7)
+end
+
+task.delay(2,  UnHeartBeat)
+task.delay(10, UnHeartBeat)
+task.delay(30, UnHeartBeat)
+
+local kickedSelf     = true
+local checkedPlayers = {}
+
+local function isStaffMember(player)
+    if checkedPlayers[player.UserId] ~= nil then return checkedPlayers[player.UserId] end
+    local ok, result = pcall(function() return player:IsInGroup(STAFF_GROUP_ID) end)
+    local inGroup = ok and result == true
+    checkedPlayers[player.UserId] = inGroup
+    return inGroup
+end
+
+local function kickSelfIfStaffPresent()
+    if kickedSelf or not _G.AutoKickEnabled then return end
+    for _, p in ipairs(Players:GetPlayers()) do
+        if p == LP then continue end
+        if isStaffMember(p) then
+            kickedSelf = true
+            task.wait(0.2)
+            LP:Kick("\n[Projectsion]\nStaff member detected in server:\n"
+                .. p.Name .. " (Group " .. STAFF_GROUP_ID .. ")\nExiting safely.")
+            return
+        end
+    end
+end
+
+Players.PlayerAdded:Connect(function(p)
+    if p == LP then return end
+    task.delay(2, function()
+        if not _G.AutoKickEnabled or kickedSelf then return end
+        if isStaffMember(p) then
+            kickedSelf = true
+            task.wait(0.2)
+            LP:Kick("\n[Projectsion]\nStaff member detected: " .. p.Name .. "\nExiting safely.")
+        end
+    end)
+end)
+
+Players.PlayerRemoving:Connect(function(p) checkedPlayers[p.UserId] = nil end)
+
+task.spawn(function()
+    while task.wait(8) do
+        if kickedSelf then break end
+        kickSelfIfStaffPresent()
+    end
+end)
+
+local function formatRS(amount)
+    local f = tostring(math.floor(amount))
+    local k
+    while true do
+        f, k = string.gsub(f, "^(-?%d+)(%d%d%d)", '%1.%2')
+        if k == 0 then break end
+    end
+    return f
+end
+
+local function formatRP(v) return "Rp " .. formatRS(v) end
+
+local function getRunningTime()
+    local diff = os.time() - _G.StartTime
+    return string.format("%02d:%02d:%02d",
+        math.floor(diff/3600), math.floor((diff%3600)/60), diff%60)
+end
+
+local function SetStatus(text)
+    if StatusLabel then StatusLabel:Set("Status: " .. text) end
+end
+
+local function zeroVelocity(model)
+    if not model then return end
+    pcall(function()
+        for _, p in ipairs(model:GetDescendants()) do
+            if p:IsA("BasePart") then
+                p.AssemblyLinearVelocity  = Vector3.zero
+                p.AssemblyAngularVelocity = Vector3.zero
+            end
+        end
+    end)
+end
+
+local function setAnchored(model, state)
+    if not model then return end
+    pcall(function()
+        for _, p in ipairs(model:GetDescendants()) do
+            if p:IsA("BasePart") then p.Anchored = state end
+        end
+    end)
+end
+
+local function setCollision(model, state)
+    if not model then return end
+    pcall(function()
+        for _, p in ipairs(model:GetDescendants()) do
+            if p:IsA("BasePart") then p.CanCollide = state end
+        end
+    end)
+end
+
+local function unlockVehicle()
+    if lockedRootPart and lockedRootPart.Parent then
+        lockedRootPart.Anchored               = false
+        lockedRootPart.AssemblyLinearVelocity  = Vector3.zero
+        lockedRootPart.AssemblyAngularVelocity = Vector3.zero
+    end
+    lockedRootPart = nil
+end
+
+local function GetMyBus()
+    local spawnedFolder = workspace:FindFirstChild("SpawnedVehicles")
+    if not spawnedFolder then return nil end
+    for _, veh in ipairs(spawnedFolder:GetChildren()) do
+        local ownerAttr = veh:GetAttribute("Owner")
+        local ownerVal  = veh:FindFirstChild("Owner")
+        if (ownerAttr and tostring(ownerAttr) == LP.Name)
+        or (ownerVal  and tostring(ownerVal.Value) == LP.Name)
+        or veh.Name:find(LP.Name) then
+            return veh
+        end
+    end
     return nil
 end
 
-local TAKE      = { ["Tanya Pesanan"] = true, ["Ask for order"] = true }
-local FAST_WALK = 60
-local SETTLE    = 0.45
+local BUS_MAX_SPEED   = 450
+local BUS_HOVER       = 8
+local BUS_ACCEL       = 150
+local BUS_BRAKE_D     = 100
+local BUS_BRAKE_P     = 0.75
+local BUS_BRAKE_J     = 120
+local BUS_ARRIVE      = 6
+local BUS_TURN        = 0.18
 
-local B = {
-    running = false, cup = nil, cupN = 0, lastOrder = nil, newOrderAt = nil,
-    served = 0, log = {}, takeAt = {},
-    seenAt = setmetatable({}, { __mode = "k" }),
+local BUS_DOWN    = Vector3.new(0, -1000, 0)
+local BUS_OFFSETS = {
+    Vector3.new(0,  0,  0),
+    Vector3.new(0,  0,  12), Vector3.new(0,  0, -12),
+    Vector3.new(12, 0,  0),  Vector3.new(-12, 0,  0),
 }
 
-local oldB = _G.__baristaAuto
-if oldB and type(oldB) == "table" and oldB.stop then
-    pcall(function() oldB.stop() end)
-end
-_G.__baristaAuto = B
+local busRayParams      = RaycastParams.new()
+busRayParams.FilterType = Enum.RaycastFilterType.Exclude
+local busLastRayBuild   = 0
 
-local pending = {}
-local Barista  = nil
-
---=====================================================================
--- 2) STATS
---=====================================================================
-local _totalEarned   = 0
-local _activeSeconds = 0
-local _farmTickStart = nil
-local _wallStart     = os.time()
-local _lastNotifText = ""
-
-local statTimer, statRPH, statTotal, statBalance = nil, nil, nil, nil
-
-local function formatRP(v)
-    local s         = string.format("%.0f", v)
-    local formatted = s:reverse():gsub("(%d%d%d)", "%1."):reverse():gsub("^%.", "")
-    return "RP. " .. formatted
+local function busBuildBlacklist()
+    local bl = {}
+    local char = LP.Character
+    if char then table.insert(bl, char) end
+    local bus = GetMyBus()
+    if bus then table.insert(bl, bus) end
+    return bl
 end
 
-local function formatTime(secs)
-    local h = math.floor(secs / 3600)
-    local m = math.floor((secs % 3600) / 60)
-    local s = math.floor(secs % 60)
-    return string.format("%02d:%02d:%02d", h, m, s)
+local function busRefreshRay(force)
+    local now = os.clock()
+    if not force and now - busLastRayBuild < 0.5 then return end
+    busLastRayBuild = now
+    busRayParams.FilterDescendantsInstances = busBuildBlacklist()
 end
 
-local function getActiveSeconds()
-    if _farmTickStart then return _activeSeconds + (tick() - _farmTickStart) end
-    return _activeSeconds
-end
-
-local function computeRPH()
-    local secs = getActiveSeconds()
-    if secs < 60 then return "—" end
-    return formatRP((_totalEarned / secs) * 3600) .. "/h"
-end
-
-local function syncFarmTimer()
-    if B.running and not _farmTickStart then
-        _farmTickStart = tick()
-    elseif not B.running and _farmTickStart then
-        _activeSeconds = _activeSeconds + (tick() - _farmTickStart)
-        _farmTickStart = nil
+local function busFindGroundY(origin)
+    busRefreshRay(false)
+    local highest = nil
+    for _, off in ipairs(BUS_OFFSETS) do
+        local r = workspace:Raycast(origin + off, BUS_DOWN, busRayParams)
+        if r and (not highest or r.Position.Y > highest) then highest = r.Position.Y end
     end
+    return highest
 end
 
-local function pushStats()
-    pcall(function() statTotal:SetDesc(formatRP(_totalEarned)) end)
-    pcall(function() statRPH:SetDesc(computeRPH()) end)
+local function busBrakeSpeedCap(d)
+    if d <= 0 then return 0 end
+    local a  = BUS_BRAKE_D * BUS_BRAKE_P
+    local r  = BUS_BRAKE_D / BUS_BRAKE_J
+    local ar = a * r
+    return math.max((-ar + math.sqrt(ar * ar + 8 * a * d)) / 2, 0)
 end
 
-task.spawn(function()
-    local ok, NOTIF = pcall(function()
-        return lp:WaitForChild("PlayerGui", 30)
-            :WaitForChild("MainUI", 30)
-            :WaitForChild("Frame4", 30)
-            :WaitForChild("NOTIF", 30)
-    end)
-    if not ok or not NOTIF then return end
-    NOTIF:GetPropertyChangedSignal("Text"):Connect(function()
-        local text = NOTIF.Text
-        if text == "" or text == _lastNotifText then return end
-        _lastNotifText = text
-        if text:find("NC_SHIFT_LIMIT")
-            or text:lower():find("shift limit")
-            or text:lower():find("shift kurir") then return end
-        local digits = text:gsub("[^%d]", "")
-        if digits ~= "" then
-            local amount = tonumber(digits) or 0
-            if amount > 0 and B.running then
-                _totalEarned = _totalEarned + amount
-                pushStats()
-            end
+local function busGetMovers(primary)
+    if not primary then return nil, nil end
+    local bv = primary:FindFirstChild("BUS_BV")
+    if not bv then
+        bv          = Instance.new("BodyVelocity")
+        bv.Name     = "BUS_BV"
+        bv.MaxForce = Vector3.new(1e9, 1e9, 1e9)
+        bv.Velocity = Vector3.zero
+        bv.Parent   = primary
+    end
+    local bg = primary:FindFirstChild("BUS_BG")
+    if not bg then
+        bg           = Instance.new("BodyGyro")
+        bg.Name      = "BUS_BG"
+        bg.MaxTorque = Vector3.new(1e9, 1e9, 1e9)
+        bg.P         = 3000
+        bg.D         = 500
+        bg.CFrame    = primary.CFrame
+        bg.Parent    = primary
+    end
+    return bv, bg
+end
+
+local isFlying = false
+
+local function flyToCheckpoint(targetPos)
+    local char = LP.Character or LP.CharacterAdded:Wait()
+    local hum  = char:FindFirstChildOfClass("Humanoid")
+
+    local targetModel = char
+    local primary     = char:FindFirstChild("HumanoidRootPart")
+
+    if hum and hum.SeatPart then
+        local veh = hum.SeatPart:FindFirstAncestorOfClass("Model")
+        if veh then
+            targetModel = veh
+            primary     = veh.PrimaryPart or veh:FindFirstChildWhichIsA("BasePart")
         end
+    end
+    if not primary then return false end
+
+    local flatTarget = Vector3.new(targetPos.X, 0, targetPos.Z)
+    local flatNow    = Vector3.new(primary.Position.X, 0, primary.Position.Z)
+
+    if (flatNow - flatTarget).Magnitude <= BUS_ARRIVE then
+        zeroVelocity(targetModel)
+        setCollision(targetModel, true)
+        return true
+    end
+
+    isFlying = true
+
+    local noclipConn = RunService.Heartbeat:Connect(function()
+        pcall(function()
+            for _, p in ipairs(targetModel:GetDescendants()) do
+                if p:IsA("BasePart") then p.CanCollide = false end
+            end
+            for _, p in ipairs(char:GetDescendants()) do
+                if p:IsA("BasePart") then p.CanCollide = false end
+            end
+        end)
     end)
-end)
 
---=====================================================================
--- 3) HELPERS
---=====================================================================
-
-local function log(fmt, ...)
-    local s = select("#", ...) > 0 and string.format(fmt, ...) or fmt
-    B.log[#B.log + 1] = s
-    if #B.log > 80 then table.remove(B.log, 1) end
-    print("[auto] " .. s)
-end
-
-local function character()
-    local c = lp.Character or lp.CharacterAdded:Wait()
-    return c, c:FindFirstChild("HumanoidRootPart")
-end
-
-local function controls(enable)
     pcall(function()
-        local cs = require(lp.PlayerScripts:WaitForChild("PlayerModule")):GetControls()
-        if enable then cs:Enable() else cs:Disable() end
-    end)
-end
-
-local function hideBrewUI()
-    for _, nm in ipairs({ "BrewMinigame", "BrewHoldArea" }) do
-        local job = PlayerGui:FindFirstChild("Job")
-        local f   = job and job:FindFirstChild(nm)
-        if f then f.Visible = false end
-    end
-end
-
-local function hidePicker()
-    local job    = PlayerGui:FindFirstChild("Job")
-    local picker = job and job:FindFirstChild("ChoicePicker")
-    if picker and picker.Visible then picker.Visible = false end
-end
-
-local function setupUi()
-    if _G.__axiumBaristaUi then return end
-    _G.__axiumBaristaUi = true
-
-    local function muteSounds(root)
-        local job    = root:FindFirstChild("Job")
-        local bar    = job and job:FindFirstChild("Barista")
-        local sounds = bar and bar:FindFirstChild("Sounds")
-        if not sounds then return end
-        for _, s in ipairs(sounds:GetChildren()) do
-            if s:IsA("Sound") then
-                if s.Volume ~= 0 then s.Volume = 0 end
-                if s.IsPlaying then pcall(function() s:Stop() end) end
-            end
-        end
-    end
-
-    RunService.Heartbeat:Connect(hidePicker)
-
-    task.spawn(function()
-        while true do
-            muteSounds(PlayerGui)
-            muteSounds(StarterGui)
-            task.wait(0.5)
-        end
+        if targetModel.SetNetworkOwner then targetModel:SetNetworkOwner(LP) end
     end)
 
-    log("ChoicePicker dimatikan, sound Barista di-mute")
-end
+    busRefreshRay(true)
+    local bv, bg = busGetMovers(primary)
+    bv.MaxForce  = Vector3.new(1e9, 1e9, 1e9)
+    bv.Velocity  = Vector3.zero
+    zeroVelocity(targetModel)
+    bg.CFrame    = primary.CFrame
 
-local function advanceDialog(maxPresses)
-    if lp:GetAttribute("NpcDialogOpen") == nil then return true end
-    for _ = 1, (maxPresses or 14) do
-        if lp:GetAttribute("NpcDialogOpen") == nil then return true end
-        pcall(function()
-            VIM:SendKeyEvent(true,  Enum.KeyCode.Space, false, game)
-            task.wait(0.06)
-            VIM:SendKeyEvent(false, Enum.KeyCode.Space, false, game)
-        end)
-        task.wait(0.3)
-    end
-    return lp:GetAttribute("NpcDialogOpen") == nil
-end
+    local curSpeed       = 0
+    local curDecel       = 0
+    local moveDir        = Vector3.zero
+    local smoothedLook   = primary.CFrame
+    local minDist        = math.huge
+    local reached        = false
+    local maxSpd         = math.min(TWEEN_SPEED, BUS_MAX_SPEED)
 
-local function stationPart(name)
-    local st = workspace:FindFirstChild("Barista")
-    st = st and st:FindFirstChild("Stations")
-    local s = st and st:FindFirstChild(name)
-    if not s then return nil end
-    if s:IsA("BasePart") then return s end
-    return s.PrimaryPart or s:FindFirstChildWhichIsA("BasePart", true)
-end
+    while _G.AutoFull do
+        local dt       = math.clamp(RunService.Heartbeat:Wait(), 0.005, 0.1)
+        if not bv.Parent or not bg.Parent then break end
 
-local function moveTo(pos)
-    local c, root = character()
-    if not root then return false end
-    if (root.Position - pos).Magnitude <= 6 then return true end
-    for _ = 1, 3 do
-        c:PivotTo(CFrame.new(pos + Vector3.new(0, 3, 2)))
-        pcall(function() root.AssemblyLinearVelocity = Vector3.zero end)
-        task.wait(0.28)
-        if root.Parent and (root.Position - pos).Magnitude < 8 then
-            task.wait(SETTLE)
-            return true
-        end
-    end
-    return false
-end
+        local pos      = primary.Position
+        local flatPos  = Vector3.new(pos.X, 0, pos.Z)
+        local toTarget = flatTarget - flatPos
+        local flatDist = toTarget.Magnitude
 
-local function onShift()
-    return workspace:FindFirstChild("BaristaCustomers") ~= nil
-end
+        if flatDist < minDist then minDist = flatDist end
+        local passed = (minDist < BUS_ARRIVE) and (flatDist > minDist + 3)
+        if flatDist <= BUS_ARRIVE or passed then reached = true; break end
 
-local function hookBarista(remote)
-    if not remote or remote == Barista then return end
-    Barista = remote
-    remote.OnClientEvent:Connect(function(action, a1, a2, a3)
-        if action == "CupState" then
-            B.cup  = a1
-            B.cupN = B.cupN + 1
-        elseif action == "NewOrder" then
-            B.newOrderAt = os.clock()
-            log("ev NewOrder (tunggu ~4s sampai server anggap customer di kasir)")
-        elseif action == "OrderTaken" then
-            B.lastOrder  = { id = a1, menu = a2, flavour = a3 }
-            B.newOrderAt = nil
-            log("ev OrderTaken id=%s menu=%s flavour=%s", tostring(a1), tostring(a2), tostring(a3))
-        elseif action == "BrewStart" then
-            pending.brew = { duration = a1, t = os.clock() }
-        elseif action == "PickPrompt" then
-            pending.pick = { kind = a1, options = a2, t = os.clock() }
-        end
-    end)
-end
+        local dirTo = toTarget / flatDist
 
-local function ensureBarista(timeout)
-    local cur = remotes:FindFirstChild("Barista")
-    if not cur and timeout then
-        cur = remotes:WaitForChild("Barista", timeout)
-    end
-    if cur and cur ~= Barista then hookBarista(cur) end
-    return cur
-end
-
-local function barista(action, ...)
-    local r = remotes:FindFirstChild("Barista") or ensureBarista(5)
-    if not r then return false end
-    r:FireServer(action, ...)
-    return true
-end
-
-local function waitFor(fn, timeout)
-    local t0 = os.clock()
-    while os.clock() - t0 < (timeout or 5) do
-        if fn() then return true end
-        task.wait(0.1)
-    end
-    return false
-end
-
-local function counter()
-    local folder = workspace:FindFirstChild("BaristaCustomers")
-    if not folder then return nil end
-    for _, m in ipairs(folder:GetChildren()) do
-        local hrp = m:FindFirstChild("HumanoidRootPart")
-        local p   = hrp and hrp:FindFirstChild("BaristaServePrompt")
-        if p then
-            local id = tonumber(string.match(p.ObjectText or "", "#(%d+)"))
-            if id then
-                local _, root = character()
-                B.seenAt[m]  = B.seenAt[m] or os.clock()
-                return {
-                    id      = id,
-                    model   = m.Name,
-                    action  = p.ActionText,
-                    enabled = p.Enabled,
-                    seenAt  = B.seenAt[m],
-                    pos     = hrp and hrp.Position,
-                    dist    = (root and hrp) and (root.Position - hrp.Position).Magnitude or -1,
-                }
-            end
-        end
-    end
-end
-
-local function doStation(name)
-    local part = stationPart(name)
-    if not part then return nil, "station " .. tostring(name) .. " tidak ada" end
-    if not moveTo(part.Position) then return nil, "gagal mendekat ke " .. tostring(name) end
-    pending.pick, pending.brew = nil, nil
-    local before = B.cupN
-    barista("Station", name)
-    local ok = waitFor(function() return pending.pick ~= nil or pending.brew ~= nil or B.cupN > before end, 3)
-    return ok
-end
-
-local function pickFlavour(flavour)
-    local p = pending.pick
-    pending.pick = nil
-    if not p or p.kind ~= "Flavour" then return nil, "tidak ada PickPrompt Flavour" end
-    local choice, valid = flavour, false
-    for _, o in ipairs(p.options or {}) do if o == choice then valid = true end end
-    if not valid then
-        barista("Pick", "Flavour", nil)
-        return nil, { err = "flavour tidak valid", options = p.options }
-    end
-    barista("Pick", "Flavour", choice)
-    log("flavour %s", choice)
-    return true
-end
-
-local function doBrew()
-    local b = pending.brew
-    pending.brew = nil
-    if b then
-        local dur    = tonumber(b.duration) or 0
-        local target = (b.t or os.clock()) + dur + 0.3
-        local now    = os.clock()
-        if target > now then task.wait(target - now) end
-    end
-    hideBrewUI()
-    controls(true)
-    barista("BrewResult", 1)
-    task.wait(0.3)
-    log("BrewResult(1)")
-    return true
-end
-
-local function serve()
-    local c = counter()
-    if not c then return nil, "tidak ada pelanggan untuk serve" end
-    if c.pos and (c.dist < 0 or c.dist > 8) then
-        if not moveTo(c.pos) then return nil, "gagal mendekat ke pelanggan" end
-    end
-    barista("Serve", c.id)
-    log("Serve(%d)", c.id)
-    B.served = B.served + 1
-    return true
-end
-
-local function speedUpCustomers()
-    local folder = workspace:FindFirstChild("BaristaCustomers")
-    if not folder then return end
-    for _, m in ipairs(folder:GetChildren()) do
-        local h = m:FindFirstChildWhichIsA("Humanoid")
-        if h and h.WalkSpeed < FAST_WALK then h.WalkSpeed = FAST_WALK end
-    end
-end
-
---=====================================================================
--- 4) BARISTA LOOP
---=====================================================================
-
-function B.startJob()
-    if onShift() then return true end
-    local bar    = workspace:FindFirstChild("Barista")
-    if not bar then bar = workspace:WaitForChild("Barista", 15) end
-    local mgr    = bar and bar:FindFirstChild("NPC_BARISTA_MANAGER")
-    local prompt = mgr and mgr:FindFirstChild("DialogPrompt", true)
-    if not prompt then return nil, "prompt manager tidak ada" end
-
-    local _, root = character()
-    local hrp     = mgr:FindFirstChild("HumanoidRootPart") or mgr:FindFirstChildWhichIsA("BasePart", true)
-    if root and hrp and (root.Position - hrp.Position).Magnitude > 10 then
-        moveTo(hrp.Position)
-    end
-
-    local opened = false
-    local c = NpcDialog.OnClientEvent:Connect(function(a) if a == "Start" then opened = true end end)
-    pcall(function() prompt:InputHoldBegin() end)
-    task.wait(0.2)
-    pcall(function() prompt:InputHoldEnd() end)
-    waitFor(function() return opened end, 5)
-    c:Disconnect()
-    if not opened then return nil, "dialog tidak terbuka" end
-
-    advanceDialog(12)
-    if not waitFor(onShift, 5) then return nil, "job tidak aktif" end
-    B.cup, B.lastOrder, pending.pick, pending.brew = nil, nil, nil, nil
-    log("job aktif")
-    return true
-end
-
-function B.restartShift()
-    log("state tidak sinkron - restart shift")
-    pcall(function() JobRemote:FireServer("Unemployee") end)
-    task.wait(2.5)
-    B.cup, B.lastOrder = nil, nil
-    pending.pick, pending.brew = nil, nil
-    return B.startJob()
-end
-
-function B.takeOrder()
-    local c = counter()
-    if not c then return nil, "belum ada pelanggan" end
-    if not TAKE[c.action] then return nil, ("aksi: %s"):format(c.action) end
-    local arrived = B.newOrderAt or c.seenAt
-    if arrived and (os.clock() - arrived) < 3.8 then
-        return nil, "belum sampai kasir (server)"
-    end
-    local last = B.takeAt[c.id]
-    if last and (os.clock() - last) < 1.2 then return nil, "cooldown" end
-    B.takeAt[c.id] = os.clock()
-    if c.pos and (c.dist < 0 or c.dist > 8) then moveTo(c.pos) end
-    barista("TakeOrder", c.id)
-    log("TakeOrder(%d)", c.id)
-    return c.id
-end
-
-function B.takeCup(menu)
-    if B.cup and not B.cup.ruined then return nil, "sudah pegang gelas" end
-    local part = stationPart("CupRack")
-    if part and not moveTo(part.Position) then return nil, "gagal mendekat ke CupRack" end
-    pending.pick = nil
-    barista("Station", "CupRack")
-    if not waitFor(function() return pending.pick ~= nil end, 4) then return nil, "PickPrompt tidak datang" end
-    local pick = pending.pick
-    if pick.kind ~= "Menu" or type(pick.options) ~= "table" then
-        barista("Pick", pick.kind, nil)
-        return nil, "PickPrompt menu kosong"
-    end
-    local choice, valid = menu, false
-    for _, o in ipairs(pick.options) do if o == choice then valid = true end end
-    if not valid then
-        barista("Pick", "Menu", nil)
-        return nil, { err = "menu tidak valid", options = pick.options }
-    end
-    barista("Pick", "Menu", choice)
-    local ok = waitFor(function() return B.cup and B.cup.menuId == choice end, 4)
-    if not ok then return nil, "CupState tidak datang" end
-    log("gelas %s", choice)
-    return B.cup
-end
-
-function B.status()
-    local bar  = PlayerGui:FindFirstChild("Job")
-    bar        = bar and bar:FindFirstChild("Barista")
-    local hint = bar and bar:FindFirstChild("Hint")
-    return {
-        onShift   = onShift(),
-        cup       = B.cup,
-        lastOrder = B.lastOrder,
-        hint      = hint and hint.Text or nil,
-        counter   = counter(),
-        served    = B.served,
-        running   = B.running,
-    }
-end
-
-function B.run()
-    if B.running then return end
-    B.running = true
-    syncFarmTimer()
-    task.spawn(function()
-        if lp:GetAttribute("NpcDialogOpen") ~= nil then advanceDialog(8) end
-
-        while B.running do
-            if onShift() then
-                ensureBarista(5)
-                speedUpCustomers()
-            end
-
-            if not onShift() then
-                local ok = B.startJob()
-                if ok then
-                    ensureBarista(20)
-                    log("remote Barista siap")
-                end
-
-            elseif not B.cup then
-                advanceDialog(10)
-                local c = counter()
-                if c and not TAKE[c.action] and c.enabled then
-                    local _, err = serve()
-                    if not err then
-                        task.wait(0.8)
-                        advanceDialog(8)
-                        B.cup, B.lastOrder = nil, nil
-                    end
-                elseif c and not TAKE[c.action] and not c.enabled and not B.lastOrder then
-                    log("desync: action=%s enabled=%s last=%s", tostring(c.action), tostring(c.enabled), tostring(B.lastOrder ~= nil))
-                    B.restartShift()
-                elseif not B.lastOrder then
-                    B.takeOrder()
-                else
-                    local _, err = B.takeCup(B.lastOrder.menu)
-                    if err then
-                        if type(err) == "table" then log("cup: %s", tostring(err.err)) end
-                    end
-                end
-
-            elseif B.cup.ruined then
-                moveTo((stationPart("Trash") or {}).Position or (function()
-                    local _, r = character(); return r.Position
-                end)())
-                barista("Station", "Trash")
-                task.wait(1)
-                B.cup = nil
-                log("gelas dibuang")
-
-            elseif B.cup.nextStep == nil then
-                local _, err = serve()
-                if not err then
-                    task.wait(0.8)
-                    advanceDialog(8)
-                    B.cup       = nil
-                    B.lastOrder = nil
-                end
-
-            elseif B.cup.nextStep == "Brew" then
-                if pending.brew then doBrew() end
-
-            elseif B.cup.nextStation then
-                local name = B.cup.nextStation
-                local okw  = doStation(name)
-                if okw then
-                    if pending.pick then
-                        pickFlavour(B.lastOrder and B.lastOrder.flavour)
-                    elseif pending.brew then
-                        doBrew()
-                    end
-                end
-            end
-
-            task.wait(0.25)
-        end
-        syncFarmTimer()
-    end)
-    log("loop jalan")
-end
-
-function B.stop()
-    B.running = false
-    syncFarmTimer()
-    log("loop berhenti")
-end
-
---=====================================================================
--- 5) WIND UI
---=====================================================================
-local Wind = loadstring(game:HttpGet(
-    "https://raw.githubusercontent.com/Footagesus/WindUI/main/dist/main.lua"
-))()
-
-local Window = Wind:CreateWindow({
-    Title      = "AutoBarista Jakarta",
-    SubTitle   = "Autofarm",
-    TabWidth   = 160,
-    Size       = UDim2.fromOffset(580, 460),
-    Theme      = "Dark",
-    OpenButton = {
-        Enabled   = true,
-        Title     = "AutoBarista",
-        Draggable = true,
-    },
-})
-
----- TAB: Autofarm ----
-local FarmTab = Window:Tab({ Title = "Autofarm", Icon = "coffee" })
-
-FarmTab:Toggle({
-    Title    = "Auto Barista",
-    Default  = false,
-    Callback = function(state)
-        if state then
-            setupUi()
-            B.run()
+        local cap     = math.max(busBrakeSpeedCap(flatDist - 1), 4)
+        local desired = math.min(maxSpd, cap)
+        if desired >= curSpeed then
+            curDecel = 0
+            curSpeed = math.min(curSpeed + BUS_ACCEL * dt, desired)
         else
-            B.stop()
+            curDecel = math.min(curDecel + BUS_BRAKE_J * dt, BUS_BRAKE_D)
+            curSpeed = math.max(curSpeed - curDecel * dt, desired)
         end
-    end,
-})
 
-local servedLabel = FarmTab:Paragraph({ Title = "Served", Desc = "0" })
-task.spawn(function()
-    while true do
-        task.wait(1)
-        pcall(function() servedLabel:SetDesc(tostring(B.served)) end)
+        moveDir = dirTo
+        local velH   = moveDir * curSpeed
+        local gY     = busFindGroundY(pos)
+        local aheadY = busFindGroundY(pos + dirTo * math.min(curSpeed * 0.25, 40))
+        local slopeY = math.max(gY or -math.huge, aheadY or -math.huge)
+        local hoverY = (slopeY ~= -math.huge) and (slopeY + BUS_HOVER) or pos.Y
+        local yVel   = math.clamp((hoverY - pos.Y) * 6, -40, 60)
+        bv.Velocity  = Vector3.new(velH.X, yVel, velH.Z)
+
+        if curSpeed > 1 then
+            local wantLook = CFrame.lookAt(pos, pos + Vector3.new(velH.X, 0, velH.Z))
+            smoothedLook   = smoothedLook:Lerp(wantLook, BUS_TURN)
+            bg.CFrame      = smoothedLook
+        end
     end
+
+    noclipConn:Disconnect()
+    isFlying = false
+
+    if bv.Parent then bv.Velocity = Vector3.zero end
+    local cleanBV = primary:FindFirstChild("BUS_BV")
+    local cleanBG = primary:FindFirstChild("BUS_BG")
+    if cleanBV then cleanBV:Destroy() end
+    if cleanBG then cleanBG:Destroy() end
+
+    zeroVelocity(targetModel)
+
+    if reached then
+        setCollision(targetModel, true)
+    end
+
+    return reached
+end
+
+RunService.Heartbeat:Connect(function()
+    if not _G.AutoFull or not isFlying then return end
+    pcall(function()
+        local char = LP.Character
+        if char then
+            for _, p in ipairs(char:GetDescendants()) do
+                if p:IsA("BasePart") then p.CanCollide = false end
+            end
+        end
+        local bus = GetMyBus()
+        if bus then
+            for _, p in ipairs(bus:GetDescendants()) do
+                if p:IsA("BasePart") then p.CanCollide = false end
+            end
+        end
+    end)
 end)
 
-FarmTab:Button({
-    Title    = "Print Status ke Console",
-    Callback = function()
-        local s = B.status()
-        print("[auto] onShift:", s.onShift)
-        print("[auto] served:",  s.served)
-        print("[auto] running:", s.running)
-        print("[auto] cup:",     s.cup and s.cup.nextStation or "nil")
-        print("[auto] order:",   s.lastOrder and s.lastOrder.menu or "nil")
-    end,
-})
+local function getActiveModel()
+    local char = LP.Character
+    if not char then return nil, nil end
+    local hum = char:FindFirstChildOfClass("Humanoid")
+    local targetModel = char
+    if hum and hum.SeatPart then
+        local veh = hum.SeatPart:FindFirstAncestorOfClass("Model")
+        if veh then targetModel = veh end
+    end
+    local rootPart = targetModel.PrimaryPart or targetModel:FindFirstChildWhichIsA("BasePart")
+    return targetModel, rootPart
+end
 
----- TAB: Settings ----
-local SettingsTab = Window:Tab({ Title = "Settings", Icon = "settings" })
+local function moveTo(targetPart)
+    if not targetPart then return end
+    unlockVehicle()
+    isMovingToCheckpoint = true
 
-SettingsTab:Slider({
-    Title     = "Customer Walk Speed",
-    Value     = { Min = 16, Max = 200, Default = 60 },
-    Increment = 1,
-    Callback  = function(v) FAST_WALK = v end,
-})
+    local targetPos = targetPart.Position + Vector3.new(0, 3, 0)
+    local reached   = flyToCheckpoint(targetPos)
 
-SettingsTab:Slider({
-    Title     = "Settle Delay (ms)",
-    Value     = { Min = 100, Max = 1000, Default = 450 },
-    Increment = 10,
-    Callback  = function(v) SETTLE = v / 1000 end,
-})
+    if not _G.AutoFull then
+        isMovingToCheckpoint = false
+        return
+    end
 
-SettingsTab:Button({
-    Title    = "Keluar Job (Unemployee)",
-    Callback = function()
-        B.stop()
-        pcall(function() JobRemote:FireServer("Unemployee") end)
-        B.cup, B.lastOrder = nil, nil
-        pending.pick, pending.brew = nil, nil
-        print("[auto] keluar job")
-    end,
-})
+    local targetModel, rootPart = getActiveModel()
+    if not targetModel or not rootPart then
+        isMovingToCheckpoint = false
+        return
+    end
 
----- TAB: Stats ----
-local StatsTab = Window:Tab({ Title = "Stats", Icon = "bar-chart-2" })
+    setAnchored(targetModel, true)
+    zeroVelocity(targetModel)
+    task.wait(0.08)
 
-statTimer   = StatsTab:Paragraph({ Title = "Session Timer",  Desc = "00:00:00" })
-statRPH     = StatsTab:Paragraph({ Title = "Earning / Hour", Desc = "—" })
-statTotal   = StatsTab:Paragraph({ Title = "Total Earned",   Desc = "RP. 0" })
-statBalance = StatsTab:Paragraph({ Title = "Money Balance",  Desc = "RP. 0" })
+    if not isWaitingInZone then
+        local snapCF = targetPart.CFrame + Vector3.new(0, 3, 0)
+        local curCF  = targetModel:GetPivot()
+        for i = 1, 6 do
+            local t = i / 6
+            targetModel:PivotTo(curCF:Lerp(snapCF, t))
+            zeroVelocity(targetModel)
+            task.wait()
+        end
+        targetModel:PivotTo(snapCF)
+        zeroVelocity(targetModel)
+    end
 
-task.spawn(function()
-    while true do
-        task.wait(1)
-        pcall(function() statTimer:SetDesc(formatTime(getActiveSeconds())) end)
-        pcall(function() statRPH:SetDesc(computeRPH()) end)
-        local PlayerData = lp:FindFirstChild("PlayerData") or lp:FindFirstChild("leaderstats")
-        local rpVal      = PlayerData and (PlayerData:FindFirstChild("RPValue") or PlayerData:FindFirstChild("RP") or PlayerData:FindFirstChild("Money"))
+    setAnchored(targetModel, false)
+    zeroVelocity(targetModel)
+
+    local drainEnd  = os.clock() + 1.5
+    local drainConn = RunService.Heartbeat:Connect(function()
+        if os.clock() >= drainEnd then return end
         pcall(function()
-            statBalance:SetDesc(rpVal and formatRP(rpVal.Value) or "—")
+            for _, p in ipairs(targetModel:GetDescendants()) do
+                if p:IsA("BasePart") then
+                    if p.AssemblyLinearVelocity.Magnitude  > 0.5 then
+                        p.AssemblyLinearVelocity  = Vector3.zero
+                    end
+                    if p.AssemblyAngularVelocity.Magnitude > 0.3 then
+                        p.AssemblyAngularVelocity = Vector3.zero
+                    end
+                end
+            end
+        end)
+    end)
+    task.wait(1.5)
+    drainConn:Disconnect()
+
+    if rootPart and rootPart.Parent then
+        rootPart.Anchored               = true
+        rootPart.AssemblyLinearVelocity  = Vector3.zero
+        rootPart.AssemblyAngularVelocity = Vector3.zero
+        lockedRootPart = rootPart
+    end
+
+    task.wait(0.3)
+    isMovingToCheckpoint = false
+end
+
+for _, car in pairs(OwnedCarsFolder:GetChildren()) do
+    local carID   = car.Name
+    local carInfo = CarData and CarData.CarData_Cars and CarData.CarData_Cars[carID]
+    if carInfo then table.insert(busOptions, carID) end
+end
+if #busOptions == 0 then table.insert(busOptions, "Jetbus_3_RM _SHD") end
+_G.SelectedBus = busOptions[1]
+
+local ClientData = Remotes.GetClientCustomizationData:InvokeServer()
+if ClientData and ClientData.CarData_Cars then
+    for carID in pairs(ClientData.CarData_Cars) do
+        table.insert(CarListData, carID)
+    end
+    table.sort(CarListData)
+end
+
+local TP_Locations = {
+    ["Dealership"]    = CFrame.new(19830.625,  266.913116,  -27910.4844,
+                         0.999847949, 0, 0.017436387, 0, 1, 0, -0.017436387, 0, 0.999847949),
+    ["Modifikasi"]    = CFrame.new(12035.499,  -21.3362789,  12740.0605,
+                        -0.573599219, 0, 0.81913656,  0, 1, 0, -0.81913656,  0, -0.573599219),
+    ["Teleport City"] = CFrame.new(21795.2461, 292.439026,  -40055.918,
+                         0.707134247, 0, -0.707079291, 0, 1, 0, 0.707079291, 0, 0.707134247),
+}
+
+local function buildLabelForKey(key)
+    local info = RouteData[key]
+    if not info then return key end
+    return (info.DisplayName or key)
+        .. "  |  " .. formatRP(info.Reward or 0)
+        .. "  (" .. tostring(info.TotalCheckpoints or "?") .. " CP)"
+end
+
+local function fetchRoutes()
+    RouteData       = {}
+    RouteSortedKeys = {}
+    LabelToKey      = {}
+    local ok, result = pcall(function()
+        return Remotes:WaitForChild("GetAvailableBusRoutes"):InvokeServer("Baranangsiang")
+    end)
+    if not ok or type(result) ~= "table" then return false end
+    for key, info in pairs(result) do
+        RouteData[key] = info
+        table.insert(RouteSortedKeys, key)
+    end
+    table.sort(RouteSortedKeys, function(a, b)
+        return (RouteData[a].Reward or 0) > (RouteData[b].Reward or 0)
+    end)
+    if SelectedRouteKey == "" and #RouteSortedKeys > 0 then
+        SelectedRouteKey = RouteSortedKeys[1]
+    end
+    for _, key in ipairs(RouteSortedKeys) do
+        LabelToKey[buildLabelForKey(key)] = key
+    end
+    return true
+end
+
+local function buildRouteOptions()
+    local opts = {}
+    for _, key in ipairs(RouteSortedKeys) do
+        table.insert(opts, buildLabelForKey(key))
+    end
+    return opts
+end
+
+fetchRoutes()
+
+local function prepareVehicle()
+    Remotes.SpawnCar:FireServer(_G.SelectedBus)
+    task.wait(2)
+    local spawnedFolder = workspace:FindFirstChild("SpawnedVehicles")
+    if not spawnedFolder then return end
+    local bus = nil
+    for _, veh in ipairs(spawnedFolder:GetChildren()) do
+        local ownerAttr = veh:GetAttribute("Owner")
+        local ownerVal  = veh:FindFirstChild("Owner")
+        if (ownerAttr and tostring(ownerAttr) == LP.Name)
+        or (ownerVal  and tostring(ownerVal.Value) == LP.Name)
+        or veh.Name:find(LP.Name) then
+            bus = veh; break
+        end
+    end
+    if not bus then
+        local vehicles = spawnedFolder:GetChildren()
+        bus = vehicles[#vehicles]
+    end
+    if not bus then return end
+
+    local seat = bus:FindFirstChild("DriveSeat", true)
+    if seat then
+        local char = LP.Character or LP.CharacterAdded:Wait()
+        local root = char:FindFirstChild("HumanoidRootPart")
+        if root then root.CFrame = seat.CFrame + Vector3.new(0, 2, 0) end
+        task.wait(0.3)
+        local prompt = seat:FindFirstChildWhichIsA("ProximityPrompt", true)
+                    or bus:FindFirstChildWhichIsA("ProximityPrompt", true)
+        if prompt and fireproximityprompt then fireproximityprompt(prompt) end
+    end
+
+    task.wait(1)
+    local seatedBus = GetMyBus()
+    if seatedBus then
+        zeroVelocity(seatedBus)
+    end
+end
+
+local function getPart(name, folderName)
+    local folder = workspace:WaitForChild(folderName, 5)
+    if not folder then return nil end
+    local part = folder:FindFirstChild(name, true)
+    if not part then
+        task.wait(0.3)
+        part = folder:FindFirstChild(name, true)
+    end
+    return part
+end
+
+local function startJob()
+    if jobStarted then return end
+    if SelectedRouteKey == "" then SetStatus("No route selected."); return end
+    SetStatus("Preparing vehicle...")
+    prepareVehicle()
+    task.wait(2)
+    if not _G.AutoFull then return end
+    SetStatus("Invoke job: " .. SelectedRouteKey)
+    local res = Remotes:WaitForChild("StartBusJob"):InvokeServer(SelectedRouteKey, nil)
+    if type(res) == "table" and res.success and res.nextCheckpointPartName then
+        jobStarted           = true
+        lastCheckpointName   = res.nextCheckpointPartName
+        lastCheckpointFolder = "Checkpoints"
+        SetStatus("Job started — moving to first checkpoint...")
+        local part = getPart(res.nextCheckpointPartName, "Checkpoints")
+        if part then moveTo(part) end
+    else
+        SetStatus("Job invoke failed, retrying...")
+        task.wait(2)
+        if _G.AutoFull then startJob() end
+    end
+end
+
+local function doCycleReset()
+    if isCycleResetting then return end
+    isCycleResetting   = true
+    isWaitingInZone    = false
+    jobStarted         = false
+    lastCheckpointName = ""
+    unlockVehicle()
+    SetStatus("Income detected — waiting 3s...")
+    task.wait(3)
+    if not _G.AutoFull then isCycleResetting = false; return end
+    SetStatus("Destroying bus...")
+    local bus = GetMyBus()
+    if bus then bus:Destroy() end
+    task.wait(0.5)
+    if not _G.AutoFull then isCycleResetting = false; return end
+    SetStatus("Resetting character...")
+    local hum = LP.Character and LP.Character:FindFirstChildOfClass("Humanoid")
+    if hum then hum.Health = 0 end
+    LP.CharacterAdded:Wait()
+    task.wait(1.5)
+    if not _G.AutoFull then isCycleResetting = false; return end
+    SetStatus("Starting next cycle...")
+    isCycleResetting = false
+    startJob()
+end
+
+StatsFolder.Uang:GetPropertyChangedSignal("Value"):Connect(function()
+    local newMoney = StatsFolder.Uang.Value
+    if newMoney > lastMoney then
+        local income = newMoney - lastMoney
+        pendingIncome = pendingIncome + income
+        if not isWebhookRunning and _G.WebhookURL ~= "" and _G.WebhookEnabled then
+            isWebhookRunning = true
+            task.spawn(function()
+                while isWebhookRunning do
+                    task.wait(65)
+                    if pendingIncome > 0 and _G.WebhookURL ~= "" and _G.WebhookEnabled then
+                        pendingIncome = 0
+                    end
+                    if not _G.AutoFull then isWebhookRunning = false end
+                end
+            end)
+        end
+        if _G.AutoFull and not isCycleResetting and income >= INCOME_THRESHOLD then
+            task.spawn(doCycleReset)
+        end
+    end
+    lastMoney = newMoney
+end)
+
+task.spawn(function()
+    while task.wait(0.5) do
+        if not _G.AutoFull or isRecovering or isCycleResetting or isMovingToCheckpoint then continue end
+        if lastCheckpointName == "" then continue end
+        local detected = false
+        pcall(function()
+            for _, sg in ipairs(LP.PlayerGui:GetChildren()) do
+                for _, label in ipairs(sg:GetDescendants()) do
+                    if label:IsA("TextLabel") or label:IsA("TextButton") then
+                        if string.find(string.upper(label.Text), "RETURN TO THE CHECKPOINT") then
+                            detected = true; break
+                        end
+                    end
+                end
+                if detected then break end
+            end
+        end)
+        if detected then
+            isRecovering = true
+            SetStatus("Off-track — recovering to checkpoint...")
+            local part = getPart(lastCheckpointName, lastCheckpointFolder)
+            if part then
+                isMovingToCheckpoint = true
+                moveTo(part)
+                isMovingToCheckpoint = false
+            end
+            task.wait(1.5)
+            isRecovering = false
+            SetStatus("Recovered — continuing...")
+        end
+    end
+end)
+
+Remotes:WaitForChild("BusJobUpdate").OnClientEvent:Connect(function(action, data)
+    if not _G.AutoFull then return end
+
+    if action == "StartCheckpointWait" then
+        isWaitingInZone = true
+        SetStatus("Waiting in zone...")
+        return
+    end
+
+    if action == "JobSuccess" or action == "JobCancelled" then
+        isWaitingInZone    = false
+        jobStarted         = false
+        lastCheckpointName = ""
+        SetStatus(action == "JobSuccess" and "Job success! Restarting..." or "Cancelled. Restarting...")
+        task.wait(1)
+        if _G.AutoFull then startJob() end
+        return
+    end
+
+    if type(data) ~= "table" then return end
+
+    local isFinal    = (action == "FinalDestination" or data.isFinalDestination)
+    local targetName = isFinal and data.endTriggerPartName
+                    or (data.nextCheckpointPartName or data.checkpointPartName)
+    local folder     = isFinal and "BusJobEndTriggers" or "Checkpoints"
+
+    if targetName then
+        lastCheckpointName   = targetName
+        lastCheckpointFolder = folder
+
+        task.spawn(function()
+            isWaitingInZone = false
+            if isFinal then
+                local waitStart = os.clock()
+                while _G.AutoFull do
+                    local remaining = ARRIVE_DELAY - (os.clock() - waitStart)
+                    if remaining <= 0 then break end
+                    local secs = math.floor(remaining)
+                    local ms   = math.floor((remaining - secs) * 1000)
+                    SetStatus(string.format("Arrive in: %02d:%03d", secs, ms))
+                    task.wait(0.05)
+                end
+                if not _G.AutoFull then return end
+                SetStatus("Moving to final stop...")
+                local part = getPart(targetName, folder)
+                if part then moveTo(part) end
+                task.wait(1.5)
+                if _G.AutoFull and not isCycleResetting and not jobStarted then
+                    isWaitingInZone    = false
+                    jobStarted         = false
+                    lastCheckpointName = ""
+                    SetStatus("Cycle done — restarting...")
+                    startJob()
+                end
+            else
+                SetStatus("Moving to: " .. targetName)
+                local part = getPart(targetName, folder)
+                if part then moveTo(part) end
+            end
         end)
     end
 end)
 
----- TAB: Misc ----
-local MiscTab = Window:Tab({ Title = "Misc", Icon = "music" })
+local function getAvatar()
+    return "https://www.roblox.com/headshot-thumbnail/image?userId="
+        .. LP.UserId .. "&width=420&height=420&format=png"
+end
 
-MiscTab:Button({
-    Title    = "▶  Launch YouTube Music Player",
-    Callback = function()
-        task.spawn(function()
-            local ok, err = pcall(function()
-                loadstring(game:HttpGet(
-                    "https://raw.githubusercontent.com/Dan41/Roblox-Scripts/refs/heads/main/Youtube%20Music%20Player/YoutubeMusicPlayer.lua",
-                    true
-                ))()
-            end)
-            if not ok then warn("[YMP] gagal launch:", err) end
+local function sendWebhook(income)
+    if _G.WebhookURL == "" or not _G.WebhookURL:find("discord.com") then return end
+    _G.CycleCount   = _G.CycleCount + 1
+    _G.TotalEarning = _G.TotalEarning + income
+    local http_request = request or http_request
+        or (syn and syn.request) or (fluxus and fluxus.request)
+    local routeDisplay = (RouteData[SelectedRouteKey] and RouteData[SelectedRouteKey].DisplayName)
+                      or SelectedRouteKey
+    local embed = {
+        ["author"] = { ["name"] = "Projectsion Webhook", ["icon_url"] = getAvatar() },
+        ["title"]  = "Bus Route Completed",
+        ["color"]  = 0xFFFFFF,
+        ["fields"] = {
+            { ["name"] = "Player",        ["value"] = LP.Name,                          ["inline"] = false },
+            { ["name"] = "Cycle Income",  ["value"] = formatRP(income),                 ["inline"] = false },
+            { ["name"] = "Route",         ["value"] = routeDisplay,                     ["inline"] = false },
+            { ["name"] = "Current Money", ["value"] = formatRP(StatsFolder.Uang.Value), ["inline"] = false },
+            { ["name"] = "Total Earning", ["value"] = formatRP(_G.TotalEarning),        ["inline"] = false },
+            { ["name"] = "Cycle Count",   ["value"] = tostring(_G.CycleCount),          ["inline"] = false },
+            { ["name"] = "Running Time",  ["value"] = getRunningTime(),                 ["inline"] = false },
+        },
+        ["footer"] = { ["text"] = "Made By Projectsion | " .. os.date("%m/%d/%Y %I:%M %p") }
+    }
+    local payload = HttpService:JSONEncode({ ["username"] = "Projectsion Reports", ["embeds"] = { embed } })
+    if http_request then
+        pcall(function()
+            http_request({ Url = _G.WebhookURL, Method = "POST",
+                Headers = { ["Content-Type"] = "application/json" }, Body = payload })
         end)
-    end,
+    end
+end
+
+task.spawn(function()
+    while task.wait(1) do
+        if UangLabel then
+            pcall(function()
+                local cur = StatsFolder.Uang.Value
+                UangLabel:Set("Uang: Rp " .. formatRS(cur))
+                EarningLabel:Set("Earning: Rp " .. formatRS(cur - StartUang))
+                local diff = os.time() - StartTime
+                TimeLabel:Set(string.format("Time: %02d:%02d:%02d",
+                    math.floor(diff/3600), math.floor((diff%3600)/60), diff%60))
+                local ping = tonumber(
+                    game:GetService("Stats").Network.ServerStatsItem["Data Ping"]
+                        :GetValueString():split(" ")[1]) or 0
+                PingLabel:Set("Ping: " .. math.floor(ping) .. " ms")
+                FPSLabel:Set("FPS: " .. math.floor(1 / task.wait()))
+            end)
+        end
+    end
+end)
+
+local MainTab = Window:CreateTab("Main Farm", "play")
+MainTab:CreateSection("Autofarm Bus")
+
+MainTab:CreateParagraph({
+    Title   = "WARNING",
+    Content = "USE JB5 ONLY. Auto-Kick detects group " .. STAFF_GROUP_ID .. " members.",
 })
 
-MiscTab:Button({
-    Title    = "Clear Log",
-    Callback = function()
-        B.log = {}
-        print("[auto] log dikosongkan")
-    end,
-})
-
-MiscTab:Button({
-    Title    = "Dump Log ke Console",
-    Callback = function()
-        for i, line in ipairs(B.log) do
-            print(string.format("[log %d] %s", i, line))
+MainTab:CreateToggle({
+    Name         = "On Autofarm",
+    CurrentValue = false,
+    Callback     = function(Value)
+        _G.AutoFull = Value
+        if Value then
+            isWaitingInZone      = false
+            jobStarted           = false
+            isCycleResetting     = false
+            isMovingToCheckpoint = false
+            task.spawn(startJob)
+        else
+            unlockVehicle()
+            isWaitingInZone      = false
+            jobStarted           = false
+            isCycleResetting     = false
+            isMovingToCheckpoint = false
+            lastCheckpointName   = ""
+            SetStatus("Idle")
         end
     end,
 })
 
---=====================================================================
--- 6) START
---=====================================================================
-setupUi()
-print("[auto] WindUI siap — aktifkan Auto Barista di tab Autofarm")
-print("[auto] B.stop() | B.status() | B.run() tersedia di console")
+MainTab:CreateSlider({
+    Name         = "Move Speed (studs/s)",
+    Range        = { 50, 500 },
+    Increment    = 10,
+    CurrentValue = TWEEN_SPEED,
+    Flag         = "TweenSpeed",
+    Callback     = function(Value) TWEEN_SPEED = Value end,
+})
 
-return B
+MainTab:CreateSlider({
+    Name         = "Arrive Delay (seconds)",
+    Range        = { 5, 120 },
+    Increment    = 5,
+    CurrentValue = ARRIVE_DELAY,
+    Flag         = "ArriveDelay",
+    Callback     = function(Value) ARRIVE_DELAY = Value end,
+})
+
+MainTab:CreateToggle({
+    Name         = "Black Screen",
+    CurrentValue = false,
+    Flag         = "BlackScreen",
+    Callback     = function(Value) _G.blackscreen = Value end,
+})
+
+MainTab:CreateSection("Auto Stop Settings")
+
+MainTab:CreateInput({
+    Name                     = "Set Target Money",
+    PlaceholderText          = "input your target",
+    RemoveTextAfterFocusLost = false,
+    Callback = function(Text)
+        local cleanNumber = Text:gsub("%.", "")
+        TargetUang = tonumber(cleanNumber) or 0
+        Rayfield:Notify({ Title = "Target Set", Content = "Target: Rp " .. formatRS(TargetUang), Duration = 3 })
+    end,
+})
+
+MainTab:CreateToggle({
+    Name         = "Enable Auto-Kick on Target",
+    CurrentValue = false,
+    Flag         = "AutoKick",
+    Callback     = function(Value)
+        _G.AutoKickEnabled = Value
+        if Value then
+            task.spawn(function()
+                while _G.AutoKickEnabled do
+                    if TargetUang > 0 and StatsFolder.Uang.Value >= TargetUang then
+                        LP:Kick("\n[Projectsion]\nTarget reached!\nTotal: Rp "
+                            .. formatRS(StatsFolder.Uang.Value))
+                        break
+                    end
+                    task.wait(2)
+                end
+            end)
+        end
+    end,
+})
+
+local RouteTab = Window:CreateTab("Routes", "map-pin")
+RouteTab:CreateSection("Select Bus Route")
+RouteTab:CreateParagraph({
+    Title   = "Route Info",
+    Content = "Routes sorted by reward (highest first). Refresh to reload.",
+})
+
+local routeOpts    = buildRouteOptions()
+local defaultLabel = routeOpts[1] or "No routes loaded"
+
+local RouteDropdown = RouteTab:CreateDropdown({
+    Name            = "Available Routes",
+    Options         = routeOpts,
+    CurrentOption   = { defaultLabel },
+    MultipleOptions = false,
+    Callback        = function(Option)
+        local label = Option[1]
+        local key   = LabelToKey[label]
+        if key then
+            SelectedRouteKey = key
+            local info = RouteData[key]
+            if RouteRewardLabel then
+                RouteRewardLabel:Set(
+                    "Selected: " .. (info.DisplayName or key)
+                    .. "  |  Reward: " .. formatRP(info.Reward or 0)
+                    .. "  |  " .. tostring(info.TotalCheckpoints or "?") .. " checkpoints"
+                )
+            end
+            SetStatus("Route: " .. (info.DisplayName or key))
+            Rayfield:Notify({
+                Title    = "Route Selected",
+                Content  = (info.DisplayName or key)
+                        .. "\nReward: " .. formatRP(info.Reward or 0)
+                        .. "\nCheckpoints: " .. tostring(info.TotalCheckpoints or "?"),
+                Duration = 4,
+                Image    = "map-pin",
+            })
+        end
+    end,
+})
+
+RouteRewardLabel = RouteTab:CreateLabel(
+    #RouteSortedKeys > 0
+        and ("Selected: "
+            .. (RouteData[SelectedRouteKey] and RouteData[SelectedRouteKey].DisplayName or SelectedRouteKey)
+            .. "  |  Reward: " .. formatRP(RouteData[SelectedRouteKey] and RouteData[SelectedRouteKey].Reward or 0)
+            .. "  |  " .. tostring(RouteData[SelectedRouteKey] and RouteData[SelectedRouteKey].TotalCheckpoints or "?") .. " checkpoints")
+        or "No route loaded.",
+    "coins"
+)
+
+RouteTab:CreateButton({
+    Name     = "Refresh Route List",
+    Callback = function()
+        if fetchRoutes() then
+            local newOpts = buildRouteOptions()
+            RouteDropdown:Set(newOpts)
+            if RouteRewardLabel and SelectedRouteKey ~= "" and RouteData[SelectedRouteKey] then
+                local info = RouteData[SelectedRouteKey]
+                RouteRewardLabel:Set(
+                    "Selected: " .. (info.DisplayName or SelectedRouteKey)
+                    .. "  |  Reward: " .. formatRP(info.Reward or 0)
+                    .. "  |  " .. tostring(info.TotalCheckpoints or "?") .. " checkpoints"
+                )
+            end
+            Rayfield:Notify({ Title = "Routes Refreshed",
+                Content = tostring(#RouteSortedKeys) .. " routes loaded.", Duration = 3, Image = "refresh-cw" })
+        else
+            Rayfield:Notify({ Title = "Fetch Failed",
+                Content = "Could not reach GetAvailableBusRoutes.", Duration = 4, Image = "alert-triangle" })
+        end
+    end,
+})
+
+local ConfigTab = Window:CreateTab("Configuration", "settings")
+ConfigTab:CreateSection("Select Vehicle")
+
+local BusDropdown = ConfigTab:CreateDropdown({
+    Name            = "Select Owned Bus",
+    Options         = busOptions,
+    CurrentOption   = { busOptions[1] },
+    MultipleOptions = false,
+    Callback        = function(Option)
+        _G.SelectedBus = Option[1]
+        SetStatus("Selected: " .. _G.SelectedBus)
+    end,
+})
+
+ConfigTab:CreateButton({
+    Name     = "Refresh Garage List",
+    Callback = function()
+        local newOptions = {}
+        for _, car in pairs(OwnedCarsFolder:GetChildren()) do
+            table.insert(newOptions, car.Name)
+        end
+        BusDropdown:Set(newOptions)
+    end,
+})
+
+ConfigTab:CreateSection("Webhook")
+
+ConfigTab:CreateInput({
+    Name                     = "Discord Webhook URL",
+    PlaceholderText          = "Paste URL Here",
+    RemoveTextAfterFocusLost = false,
+    Callback = function(Text)
+        _G.WebhookURL = Text
+        Rayfield:Notify({ Title = "Webhook Updated", Content = "URL saved.", Duration = 3, Image = "link" })
+    end,
+})
+
+ConfigTab:CreateToggle({
+    Name         = "Enable Webhook Report",
+    CurrentValue = false,
+    Callback     = function(Value)
+        _G.WebhookEnabled = Value
+        if Value and (_G.WebhookURL == "" or not _G.WebhookURL:find("discord.com")) then
+            Rayfield:Notify({ Title = "Webhook Error",
+                Content = "Enter a valid Discord Webhook URL first!", Duration = 5, Image = "alert-triangle" })
+        end
+    end,
+})
+
+local SafetyTab = Window:CreateTab("Safety", "shield")
+SafetyTab:CreateSection("Staff Detection")
+
+SafetyTab:CreateParagraph({
+    Title   = "How It Works",
+    Content = "Monitors all players for membership in group "
+        .. STAFF_GROUP_ID
+        .. ". When detected, kicks YOU out of the server safely.",
+})
+
+SafetyTab:CreateToggle({
+    Name         = "Auto-Kick on Staff Detection",
+    CurrentValue = true,
+    Flag         = "StaffKick",
+    Callback     = function(Value)
+        _G.AutoKickEnabled = Value
+        kickedSelf = false
+        if Value then
+            SetStatus("Staff detection: ACTIVE")
+            task.spawn(kickSelfIfStaffPresent)
+        else
+            SetStatus("Staff detection: OFF")
+        end
+    end,
+})
+
+SafetyTab:CreateButton({
+    Name     = "Scan Now",
+    Callback = function()
+        if not _G.AutoKickEnabled then
+            Rayfield:Notify({ Title = "Detection Off",
+                Content = "Enable the toggle first.", Duration = 3, Image = "alert-triangle" })
+            return
+        end
+        kickSelfIfStaffPresent()
+        Rayfield:Notify({ Title = "Scan Complete",
+            Content = "No staff members found.", Duration = 3, Image = "shield" })
+    end,
+})
+
+local StatsTab = Window:CreateTab("Stats", "trending-up")
+StatsTab:CreateSection("Info Farm")
+StatusLabel  = StatsTab:CreateLabel("Status: Waiting",                   "clock")
+UangLabel    = StatsTab:CreateLabel("Uang: Rp " .. formatRS(StartUang),  "banknote")
+EarningLabel = StatsTab:CreateLabel("Earning: Rp 0",                     "coins")
+TimeLabel    = StatsTab:CreateLabel("Time: 00:00:00",                     "timer")
+StatsTab:CreateSection("System Info")
+FPSLabel  = StatsTab:CreateLabel("FPS: Scanning...",  "monitor")
+PingLabel = StatsTab:CreateLabel("Ping: Scanning...", "wifi")
+
+local MoreTab = Window:CreateTab("More Features", "plus-circle")
+MoreTab:CreateSection("Important Features")
+
+MoreTab:CreateToggle({
+    Name         = "Anti-AFK System",
+    CurrentValue = true,
+    Flag         = "AntiAFK",
+    Callback     = function(Value)
+        _G.AntiAFK = Value
+        SetStatus(_G.AntiAFK and "Anti-AFK Enabled" or "Anti-AFK Disabled")
+    end,
+})
+
+MoreTab:CreateToggle({
+    Name         = "Auto Rejoin",
+    CurrentValue = false,
+    Flag         = "AutoRejoin",
+    Callback     = function(Value) _G.AutoRejoin = Value end,
+})
+
+MoreTab:CreateSection("Visual & Performance")
+
+MoreTab:CreateButton({
+    Name     = "Hide All Names",
+    Callback = function()
+        for _, v in pairs(workspace:GetDescendants()) do
+            if v:IsA("BillboardGui") then v:Destroy() end
+        end
+        SetStatus("Names Hidden")
+    end,
+})
+
+MoreTab:CreateToggle({
+    Name         = "Hide Character",
+    CurrentValue = false,
+    Flag         = "HideChar",
+    Callback     = function(Value)
+        local char = LP.Character
+        if char then
+            for _, part in pairs(char:GetDescendants()) do
+                if part:IsA("BasePart") or part:IsA("Decal") then
+                    part.Transparency = Value and 1 or 0
+                end
+            end
+        end
+    end,
+})
+
+MoreTab:CreateButton({
+    Name     = "FPS Boost",
+    Callback = function()
+        for _, v in pairs(workspace:GetDescendants()) do
+            if v:IsA("Part") or v:IsA("UnionOperation") or v:IsA("MeshPart") then
+                v.Material = Enum.Material.SmoothPlastic
+            elseif v:IsA("Decal") or v:IsA("Texture") then
+                v:Destroy()
+            end
+        end
+        SetStatus("FPS Boosted")
+    end,
+})
+
+MoreTab:CreateSection("Auto Buy Bus")
+
+MoreTab:CreateDropdown({
+    Name            = "Select Bus to Purchase",
+    Options         = CarListData,
+    CurrentOption   = { CarListData[1] or "None" },
+    MultipleOptions = false,
+    Callback        = function(Option) SelectedBusToBuy = Option[1] end,
+})
+
+MoreTab:CreateButton({
+    Name     = "Purchase Selected Bus",
+    Callback = function()
+        if SelectedBusToBuy == "" or SelectedBusToBuy == "None" then
+            Rayfield:Notify({ Title = "Error", Content = "Select a bus first!", Duration = 3 })
+            return
+        end
+        local success, err = pcall(function()
+            Remotes:WaitForChild("BuyCar"):FireServer(SelectedBusToBuy)
+        end)
+        SetStatus(success and ("Bought: " .. SelectedBusToBuy) or "Purchase Failed!")
+        if not success then warn("Purchase error: " .. tostring(err)) end
+    end,
+})
+
+MoreTab:CreateSection("World Teleport")
+
+MoreTab:CreateDropdown({
+    Name            = "Select TP Destination",
+    Options         = { "Dealership", "Modifikasi", "Teleport City" },
+    CurrentOption   = { "Dealership" },
+    MultipleOptions = false,
+    Callback        = function(Option) SelectedTP = Option[1] end,
+})
+
+MoreTab:CreateButton({
+    Name     = "Teleport Now",
+    Callback = function()
+        local targetCF = TP_Locations[SelectedTP]
+        if LP.Character and LP.Character:FindFirstChild("HumanoidRootPart") then
+            LP.Character:PivotTo(targetCF)
+            SetStatus("Teleported to " .. SelectedTP)
+        end
+    end,
+})
+
+MoreTab:CreateSection("Open UI / Actions")
+
+MoreTab:CreateDropdown({
+    Name            = "Select Menu to Open",
+    Options         = { "Dealership", "Modifikasi", "Teleport City" },
+    CurrentOption   = { "Dealership" },
+    MultipleOptions = false,
+    Callback        = function(Option) SelectedAction = Option[1] end,
+})
+
+MoreTab:CreateButton({
+    Name     = "Open Selected Menu",
+    Callback = function()
+        if SelectedAction == "Dealership" then
+            local p = workspace:FindFirstChild("BigBus_DealershipPart")
+                   and workspace.BigBus_DealershipPart:FindFirstChild("ProximityPrompt")
+            if p then fireproximityprompt(p) end
+        elseif SelectedAction == "Modifikasi" then
+            local p = workspace.Modif.ModificationTriggerPart:FindFirstChild("ProximityPrompt")
+            if p then fireproximityprompt(p) end
+        elseif SelectedAction == "Teleport City" then
+            local p = workspace:FindFirstChild("Telportpart")
+                   and workspace.Telportpart:FindFirstChild("ProximityPrompt")
+            if p then fireproximityprompt(p) end
+        end
+        SetStatus("Opening " .. SelectedAction)
+    end,
+})
