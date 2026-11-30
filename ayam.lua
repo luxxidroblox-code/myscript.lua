@@ -274,6 +274,28 @@ local function getActiveModel()
     return targetModel, rootPart
 end
 
+-- Re-seat helper: welds character into seat so it moves with the bus during tween
+local charSeatConn = nil
+local function weldCharToBus(bus)
+    if charSeatConn then charSeatConn:Disconnect(); charSeatConn = nil end
+    if not bus then return end
+    local seat = bus:FindFirstChild("DriveSeat", true)
+    if not seat then return end
+    charSeatConn = RunService.Heartbeat:Connect(function()
+        local char = LP.Character
+        if not char then return end
+        local root = char:FindFirstChild("HumanoidRootPart")
+        if not root then return end
+        root.CFrame = seat.CFrame * CFrame.new(0, 0.5, 0)
+        root.AssemblyLinearVelocity  = Vector3.zero
+        root.AssemblyAngularVelocity = Vector3.zero
+    end)
+end
+
+local function unweldChar()
+    if charSeatConn then charSeatConn:Disconnect(); charSeatConn = nil end
+end
+
 local BUS_MAX_SPEED = 300
 local BUS_HOVER     = 7
 local BUS_HOVER_MAX = 22
@@ -385,6 +407,16 @@ local function flyToCheckpoint(targetPos)
             primary     = veh.PrimaryPart or veh:FindFirstChildWhichIsA("BasePart")
         end
     end
+
+    -- Fallback: resolve bus directly if humanoid lost its seat reference
+    if targetModel == char then
+        local bus = GetMyBus()
+        if bus then
+            targetModel = bus
+            primary     = bus.PrimaryPart or bus:FindFirstChildWhichIsA("BasePart")
+        end
+    end
+
     if not primary then return false end
 
     local flatTarget = Vector3.new(targetPos.X, 0, targetPos.Z)
@@ -397,6 +429,9 @@ local function flyToCheckpoint(targetPos)
     isFlying = true
     anchorAll(targetModel, true)
     if targetModel ~= char then anchorAll(char, true) end
+
+    -- Pin character to bus DriveSeat throughout tween
+    weldCharToBus(targetModel ~= char and targetModel or GetMyBus())
 
     local noclipConn = RunService.Heartbeat:Connect(function()
         pcall(function()
@@ -474,6 +509,7 @@ local function flyToCheckpoint(targetPos)
     end
 
     noclipConn:Disconnect()
+    unweldChar()
     isFlying = false
 
     if reached then
@@ -661,9 +697,11 @@ fetchRoutes()
 
 local function prepareVehicle()
     Remotes.SpawnCar:FireServer(_G.SelectedBus)
-    task.wait(2)
+    task.wait(2.5)
+
     local spawnedFolder = workspace:FindFirstChild("SpawnedVehicles")
     if not spawnedFolder then return end
+
     local bus = nil
     for _, veh in ipairs(spawnedFolder:GetChildren()) do
         local ownerAttr = veh:GetAttribute("Owner")
@@ -685,13 +723,23 @@ local function prepareVehicle()
         local char = LP.Character or LP.CharacterAdded:Wait()
         local root = char:FindFirstChild("HumanoidRootPart")
         if root then root.CFrame = seat.CFrame + Vector3.new(0, 2, 0) end
-        task.wait(0.3)
+        task.wait(0.4)
         local prompt = seat:FindFirstChildWhichIsA("ProximityPrompt", true)
                     or bus:FindFirstChildWhichIsA("ProximityPrompt", true)
         if prompt and fireproximityprompt then fireproximityprompt(prompt) end
+        task.wait(0.8)
+
+        -- Confirm seat occupation; retry once if ejected
+        local hum = char:FindFirstChildOfClass("Humanoid")
+        if hum and not hum.SeatPart then
+            if root then root.CFrame = seat.CFrame + Vector3.new(0, 2, 0) end
+            task.wait(0.3)
+            if prompt and fireproximityprompt then fireproximityprompt(prompt) end
+            task.wait(0.6)
+        end
     end
 
-    task.wait(1)
+    task.wait(0.5)
     local seatedBus = GetMyBus()
     if seatedBus then hardStopModel(seatedBus) end
 end
@@ -740,6 +788,7 @@ local function doCycleReset()
     jobStarted           = false
     lastCheckpointName   = ""
     lastCheckpointCFrame = nil
+    unweldChar()
     unlockVehicle()
     SetStatus("Income detected — waiting 3s...")
     task.wait(3)
@@ -965,6 +1014,7 @@ MainTab:CreateToggle({
             isMovingToCheckpoint = false
             task.spawn(startJob)
         else
+            unweldChar()
             unlockVehicle()
             isWaitingInZone      = false
             jobStarted           = false
