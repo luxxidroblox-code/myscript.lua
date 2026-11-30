@@ -13,6 +13,7 @@ local VirtualUser     = game:GetService("VirtualUser")
 local Players         = game:GetService("Players")
 local RunService      = game:GetService("RunService")
 local HttpService     = game:GetService("HttpService")
+local TweenService    = game:GetService("TweenService")
 
 local LP              = Players.LocalPlayer
 local Remotes         = game:GetService("ReplicatedStorage"):WaitForChild("Remotes")
@@ -247,6 +248,14 @@ local function unlockVehicle()
     lockedRootPart = nil
 end
 
+local function lockRoot(rootPart)
+    if not rootPart or not rootPart.Parent then return end
+    rootPart.Anchored               = true
+    rootPart.AssemblyLinearVelocity  = Vector3.zero
+    rootPart.AssemblyAngularVelocity = Vector3.zero
+    lockedRootPart = rootPart
+end
+
 local function GetMyBus()
     local spawnedFolder = workspace:FindFirstChild("SpawnedVehicles")
     if not spawnedFolder then return nil end
@@ -268,7 +277,7 @@ local BUS_ACCEL     = 150
 local BUS_BRAKE_D   = 100
 local BUS_BRAKE_P   = 0.75
 local BUS_BRAKE_J   = 120
-local BUS_ARRIVE    = 2
+local BUS_ARRIVE    = 6
 local BUS_TURN      = 0.18
 
 local BUS_DOWN    = Vector3.new(0, -1000, 0)
@@ -485,6 +494,14 @@ local function getActiveModel()
     return targetModel, rootPart
 end
 
+local function snapTween(targetModel, rootPart, snapCF)
+    local tweenInfo = TweenInfo.new(0.35, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+    local tween     = TweenService:Create(rootPart, tweenInfo, { CFrame = snapCF })
+    tween:Play()
+    tween.Completed:Wait()
+    zeroVelocity(targetModel)
+end
+
 local function moveTo(targetPart)
     if not targetPart then return end
     unlockVehicle()
@@ -504,30 +521,16 @@ local function moveTo(targetPart)
         return
     end
 
-    setAnchored(targetModel, true)
     zeroVelocity(targetModel)
-    task.wait(0.1)
 
     local snapCF = targetPart.CFrame + Vector3.new(0, 3, 0)
-    targetModel:PivotTo(snapCF)
-    zeroVelocity(targetModel)
-    task.wait(0.05)
-    targetModel:PivotTo(snapCF)
-    zeroVelocity(targetModel)
+    snapTween(targetModel, rootPart, snapCF)
 
     task.wait(2)
 
-    setAnchored(targetModel, false)
-    zeroVelocity(targetModel)
+    lockRoot(rootPart)
 
-    if rootPart and rootPart.Parent then
-        rootPart.Anchored               = true
-        rootPart.AssemblyLinearVelocity  = Vector3.zero
-        rootPart.AssemblyAngularVelocity = Vector3.zero
-        lockedRootPart = rootPart
-    end
-
-    task.wait(0.3)
+    task.wait(0.1)
     isMovingToCheckpoint = false
 end
 
