@@ -262,14 +262,14 @@ local function GetMyBus()
     return nil
 end
 
-local BUS_MAX_SPEED   = 450
-local BUS_HOVER       = 8
-local BUS_ACCEL       = 150
-local BUS_BRAKE_D     = 100
-local BUS_BRAKE_P     = 0.75
-local BUS_BRAKE_J     = 120
-local BUS_ARRIVE      = 6
-local BUS_TURN        = 0.18
+local BUS_MAX_SPEED = 450
+local BUS_HOVER     = 8
+local BUS_ACCEL     = 150
+local BUS_BRAKE_D   = 100
+local BUS_BRAKE_P   = 0.75
+local BUS_BRAKE_J   = 120
+local BUS_ARRIVE    = 2
+local BUS_TURN      = 0.18
 
 local BUS_DOWN    = Vector3.new(0, -1000, 0)
 local BUS_OFFSETS = {
@@ -390,16 +390,16 @@ local function flyToCheckpoint(targetPos)
     zeroVelocity(targetModel)
     bg.CFrame    = primary.CFrame
 
-    local curSpeed       = 0
-    local curDecel       = 0
-    local moveDir        = Vector3.zero
-    local smoothedLook   = primary.CFrame
-    local minDist        = math.huge
-    local reached        = false
-    local maxSpd         = math.min(TWEEN_SPEED, BUS_MAX_SPEED)
+    local curSpeed     = 0
+    local curDecel     = 0
+    local moveDir      = Vector3.zero
+    local smoothedLook = primary.CFrame
+    local minDist      = math.huge
+    local reached      = false
+    local maxSpd       = math.min(TWEEN_SPEED, BUS_MAX_SPEED)
 
     while _G.AutoFull do
-        local dt       = math.clamp(RunService.Heartbeat:Wait(), 0.005, 0.1)
+        local dt = math.clamp(RunService.Heartbeat:Wait(), 0.005, 0.1)
         if not bv.Parent or not bg.Parent then break end
 
         local pos      = primary.Position
@@ -411,10 +411,10 @@ local function flyToCheckpoint(targetPos)
         local passed = (minDist < BUS_ARRIVE) and (flatDist > minDist + 3)
         if flatDist <= BUS_ARRIVE or passed then reached = true; break end
 
-        local dirTo = toTarget / flatDist
-
+        local dirTo   = toTarget / flatDist
         local cap     = math.max(busBrakeSpeedCap(flatDist - 1), 4)
         local desired = math.min(maxSpd, cap)
+
         if desired >= curSpeed then
             curDecel = 0
             curSpeed = math.min(curSpeed + BUS_ACCEL * dt, desired)
@@ -423,7 +423,7 @@ local function flyToCheckpoint(targetPos)
             curSpeed = math.max(curSpeed - curDecel * dt, desired)
         end
 
-        moveDir = dirTo
+        moveDir      = dirTo
         local velH   = moveDir * curSpeed
         local gY     = busFindGroundY(pos)
         local aheadY = busFindGroundY(pos + dirTo * math.min(curSpeed * 0.25, 40))
@@ -449,10 +449,7 @@ local function flyToCheckpoint(targetPos)
     if cleanBG then cleanBG:Destroy() end
 
     zeroVelocity(targetModel)
-
-    if reached then
-        setCollision(targetModel, true)
-    end
+    if reached then setCollision(targetModel, true) end
 
     return reached
 end
@@ -494,7 +491,7 @@ local function moveTo(targetPart)
     isMovingToCheckpoint = true
 
     local targetPos = targetPart.Position + Vector3.new(0, 3, 0)
-    local reached   = flyToCheckpoint(targetPos)
+    flyToCheckpoint(targetPos)
 
     if not _G.AutoFull then
         isMovingToCheckpoint = false
@@ -509,42 +506,19 @@ local function moveTo(targetPart)
 
     setAnchored(targetModel, true)
     zeroVelocity(targetModel)
-    task.wait(0.08)
+    task.wait(0.1)
 
-    if not isWaitingInZone then
-        local snapCF = targetPart.CFrame + Vector3.new(0, 3, 0)
-        local curCF  = targetModel:GetPivot()
-        for i = 1, 6 do
-            local t = i / 6
-            targetModel:PivotTo(curCF:Lerp(snapCF, t))
-            zeroVelocity(targetModel)
-            task.wait()
-        end
-        targetModel:PivotTo(snapCF)
-        zeroVelocity(targetModel)
-    end
+    local snapCF = targetPart.CFrame + Vector3.new(0, 3, 0)
+    targetModel:PivotTo(snapCF)
+    zeroVelocity(targetModel)
+    task.wait(0.05)
+    targetModel:PivotTo(snapCF)
+    zeroVelocity(targetModel)
+
+    task.wait(2)
 
     setAnchored(targetModel, false)
     zeroVelocity(targetModel)
-
-    local drainEnd  = os.clock() + 1.5
-    local drainConn = RunService.Heartbeat:Connect(function()
-        if os.clock() >= drainEnd then return end
-        pcall(function()
-            for _, p in ipairs(targetModel:GetDescendants()) do
-                if p:IsA("BasePart") then
-                    if p.AssemblyLinearVelocity.Magnitude  > 0.5 then
-                        p.AssemblyLinearVelocity  = Vector3.zero
-                    end
-                    if p.AssemblyAngularVelocity.Magnitude > 0.3 then
-                        p.AssemblyAngularVelocity = Vector3.zero
-                    end
-                end
-            end
-        end)
-    end)
-    task.wait(1.5)
-    drainConn:Disconnect()
 
     if rootPart and rootPart.Parent then
         rootPart.Anchored               = true
@@ -658,9 +632,7 @@ local function prepareVehicle()
 
     task.wait(1)
     local seatedBus = GetMyBus()
-    if seatedBus then
-        zeroVelocity(seatedBus)
-    end
+    if seatedBus then zeroVelocity(seatedBus) end
 end
 
 local function getPart(name, folderName)
