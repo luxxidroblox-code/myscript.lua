@@ -58,6 +58,7 @@ local isMovingToCheckpoint = false
 
 local lastCheckpointName   = ""
 local lastCheckpointFolder = "Checkpoints"
+local lastCheckpointCFrame = nil
 local isRecovering         = false
 
 local RouteData        = {}
@@ -209,7 +210,7 @@ local function SetStatus(text)
     if StatusLabel then StatusLabel:Set("Status: " .. text) end
 end
 
-local function zeroVelocity(model)
+local function hardStopModel(model)
     if not model then return end
     pcall(function()
         for _, p in ipairs(model:GetDescendants()) do
@@ -262,27 +263,41 @@ local function GetMyBus()
     return nil
 end
 
-local BUS_MAX_SPEED = 350
+local function getActiveModel()
+    local char = LP.Character
+    if not char then return nil, nil end
+    local hum = char:FindFirstChildOfClass("Humanoid")
+    local targetModel = char
+    if hum and hum.SeatPart then
+        local veh = hum.SeatPart:FindFirstAncestorOfClass("Model")
+        if veh then targetModel = veh end
+    end
+    local rootPart = targetModel.PrimaryPart or targetModel:FindFirstChildWhichIsA("BasePart")
+    return targetModel, rootPart
+end
+
+local BUS_MAX_SPEED = 300
 local BUS_HOVER     = 7
-local BUS_HOVER_MAX = 20
-local BUS_ACCEL     = 90
-local BUS_BRAKE_D   = 120
-local BUS_BRAKE_P   = 0.80
-local BUS_BRAKE_J   = 140
+local BUS_HOVER_MAX = 22
+local BUS_ACCEL     = 80
+local BUS_BRAKE_D   = 130
+local BUS_BRAKE_P   = 0.82
+local BUS_BRAKE_J   = 150
 local BUS_ARRIVE    = 5
-local BUS_TURN      = 0.12
+local BUS_TURN      = 0.10
 
 local RAY_DOWN     = Vector3.new(0, -1, 0)
-local RAY_DISTANCE = 1200
+local RAY_CAST_UP  = 60
+local RAY_DISTANCE = 1500
 
 local SAMPLE_OFFSETS = {
     Vector3.new(0,   0,   0),
     Vector3.new(0,   0,   10),  Vector3.new(0,  0,  -10),
     Vector3.new(10,  0,   0),   Vector3.new(-10, 0,   0),
-    Vector3.new(0,   0,   20),  Vector3.new(0,  0,  -20),
-    Vector3.new(20,  0,   0),   Vector3.new(-20, 0,   0),
-    Vector3.new(10,  0,   10),  Vector3.new(-10, 0,  10),
-    Vector3.new(10,  0,  -10),  Vector3.new(-10, 0, -10),
+    Vector3.new(0,   0,   22),  Vector3.new(0,  0,  -22),
+    Vector3.new(22,  0,   0),   Vector3.new(-22, 0,   0),
+    Vector3.new(12,  0,   12),  Vector3.new(-12, 0,   12),
+    Vector3.new(12,  0,  -12),  Vector3.new(-12, 0,  -12),
 }
 
 local busRayParams      = RaycastParams.new()
@@ -300,21 +315,23 @@ end
 
 local function busRefreshRay(force)
     local now = os.clock()
-    if not force and now - busLastRayBuild < 0.4 then return end
+    if not force and now - busLastRayBuild < 0.35 then return end
     busLastRayBuild = now
     busRayParams.FilterDescendantsInstances = busBuildBlacklist()
 end
 
 local function busFindGroundY(origin)
     busRefreshRay(false)
-    local castOrigin = Vector3.new(origin.X, origin.Y + 50, origin.Z)
-    local highest = nil
+    local castFrom = Vector3.new(origin.X, origin.Y + RAY_CAST_UP, origin.Z)
+    local highest  = nil
     for _, off in ipairs(SAMPLE_OFFSETS) do
-        local r = workspace:Raycast(castOrigin + Vector3.new(off.X, 0, off.Z), RAY_DOWN * RAY_DISTANCE, busRayParams)
-        if r then
-            if not highest or r.Position.Y > highest then
-                highest = r.Position.Y
-            end
+        local r = workspace:Raycast(
+            castFrom + Vector3.new(off.X, 0, off.Z),
+            RAY_DOWN * RAY_DISTANCE,
+            busRayParams
+        )
+        if r and (not highest or r.Position.Y > highest) then
+            highest = r.Position.Y
         end
     end
     return highest
@@ -322,16 +339,13 @@ end
 
 local function busLookaheadGroundY(origin, dirFlat, lookDist)
     busRefreshRay(false)
-    local steps = { 0.25, 0.5, 0.75, 1.0 }
     local highest = nil
-    for _, t in ipairs(steps) do
-        local samplePos = origin + dirFlat * (lookDist * t)
-        local castOrigin = Vector3.new(samplePos.X, samplePos.Y + 80, samplePos.Z)
-        local r = workspace:Raycast(castOrigin, RAY_DOWN * RAY_DISTANCE, busRayParams)
-        if r then
-            if not highest or r.Position.Y > highest then
-                highest = r.Position.Y
-            end
+    for _, t in ipairs({ 0.2, 0.4, 0.6, 0.8, 1.0 }) do
+        local sPos   = origin + dirFlat * (lookDist * t)
+        local cFrom  = Vector3.new(sPos.X, sPos.Y + RAY_CAST_UP, sPos.Z)
+        local r      = workspace:Raycast(cFrom, RAY_DOWN * RAY_DISTANCE, busRayParams)
+        if r and (not highest or r.Position.Y > highest) then
+            highest = r.Position.Y
         end
     end
     return highest
@@ -360,12 +374,20 @@ local function busGetMovers(primary)
         bg           = Instance.new("BodyGyro")
         bg.Name      = "BUS_BG"
         bg.MaxTorque = Vector3.new(1e9, 1e9, 1e9)
-        bg.P         = 2500
-        bg.D         = 600
+        bg.P         = 2200
+        bg.D         = 700
         bg.CFrame    = primary.CFrame
         bg.Parent    = primary
     end
     return bv, bg
+end
+
+local function cleanMovers(primary)
+    if not primary then return end
+    local bv = primary:FindFirstChild("BUS_BV")
+    local bg = primary:FindFirstChild("BUS_BG")
+    if bv then bv:Destroy() end
+    if bg then bg:Destroy() end
 end
 
 local isFlying = false
@@ -390,7 +412,7 @@ local function flyToCheckpoint(targetPos)
     local flatNow    = Vector3.new(primary.Position.X, 0, primary.Position.Z)
 
     if (flatNow - flatTarget).Magnitude <= BUS_ARRIVE then
-        zeroVelocity(targetModel)
+        hardStopModel(targetModel)
         setCollision(targetModel, true)
         return true
     end
@@ -416,7 +438,7 @@ local function flyToCheckpoint(targetPos)
     local bv, bg = busGetMovers(primary)
     bv.MaxForce  = Vector3.new(1e9, 1e9, 1e9)
     bv.Velocity  = Vector3.zero
-    zeroVelocity(targetModel)
+    hardStopModel(targetModel)
     bg.CFrame    = primary.CFrame
 
     local curSpeed     = 0
@@ -425,12 +447,10 @@ local function flyToCheckpoint(targetPos)
     local minDist      = math.huge
     local reached      = false
     local maxSpd       = math.min(TWEEN_SPEED, BUS_MAX_SPEED)
-
-    local smoothedHoverY  = primary.Position.Y
-    local prevVelY        = 0
+    local smoothHoverY = primary.Position.Y
 
     while _G.AutoFull do
-        local dt = math.clamp(RunService.Heartbeat:Wait(), 0.005, 0.08)
+        local dt = math.clamp(RunService.Heartbeat:Wait(), 0.005, 0.07)
         if not bv.Parent or not bg.Parent then break end
 
         local pos      = primary.Position
@@ -439,11 +459,11 @@ local function flyToCheckpoint(targetPos)
         local flatDist = toTarget.Magnitude
 
         if flatDist < minDist then minDist = flatDist end
-        local passed = (minDist < BUS_ARRIVE) and (flatDist > minDist + 4)
+        local passed = (minDist < BUS_ARRIVE) and (flatDist > minDist + 3)
         if flatDist <= BUS_ARRIVE or passed then reached = true; break end
 
         local dirFlat = toTarget / flatDist
-        local cap     = math.max(busBrakeSpeedCap(flatDist - 1), 3)
+        local cap     = math.max(busBrakeSpeedCap(flatDist - 1), 2)
         local desired = math.min(maxSpd, cap)
 
         if desired >= curSpeed then
@@ -454,32 +474,24 @@ local function flyToCheckpoint(targetPos)
             curSpeed = math.max(curSpeed - curDecel * dt, desired)
         end
 
-        local velH = dirFlat * curSpeed
-
-        local groundY    = busFindGroundY(pos)
-        local lookDist   = math.min(curSpeed * 0.4, 60)
-        local aheadY     = busLookaheadGroundY(pos, dirFlat, lookDist)
+        local velH     = dirFlat * curSpeed
+        local groundY  = busFindGroundY(pos)
+        local lookDist = math.min(curSpeed * 0.45, 70)
+        local aheadY   = busLookaheadGroundY(pos, dirFlat, lookDist)
 
         local terrainPeak = groundY or pos.Y
-        if aheadY and aheadY > terrainPeak then
-            terrainPeak = aheadY
-        end
+        if aheadY and aheadY > terrainPeak then terrainPeak = aheadY end
 
-        local targetHoverY = terrainPeak + BUS_HOVER
-        local hoverCeiling = terrainPeak + BUS_HOVER_MAX
+        local wantHoverY = math.min(terrainPeak + BUS_HOVER, terrainPeak + BUS_HOVER_MAX)
+        smoothHoverY     = smoothHoverY + (wantHoverY - smoothHoverY) * math.min(dt * 8, 1)
 
-        targetHoverY = math.min(targetHoverY, hoverCeiling)
+        -- Gravity berat: rawVelY langsung, clamp bawah -220, nggak ada prevVelY damping
+        local rawVelY   = (smoothHoverY - pos.Y) * 9
+        local clampVelY = math.clamp(rawVelY, -220, 90)
 
-        smoothedHoverY = smoothedHoverY + (targetHoverY - smoothedHoverY) * math.min(dt * 7, 1)
+        bv.Velocity = Vector3.new(velH.X, clampVelY, velH.Z)
 
-        local rawVelY   = (smoothedHoverY - pos.Y) * 8
-        local dampedVelY = rawVelY - prevVelY * 0.35
-        local clampedVelY = math.clamp(dampedVelY, -50, 80)
-        prevVelY = clampedVelY
-
-        bv.Velocity = Vector3.new(velH.X, clampedVelY, velH.Z)
-
-        if curSpeed > 1 then
+        if curSpeed > 0.5 then
             local wantLook = CFrame.lookAt(pos, pos + Vector3.new(velH.X, 0, velH.Z))
             smoothedLook   = smoothedLook:Lerp(wantLook, BUS_TURN)
             bg.CFrame      = smoothedLook
@@ -490,12 +502,8 @@ local function flyToCheckpoint(targetPos)
     isFlying = false
 
     if bv.Parent then bv.Velocity = Vector3.zero end
-    local cleanBV = primary:FindFirstChild("BUS_BV")
-    local cleanBG = primary:FindFirstChild("BUS_BG")
-    if cleanBV then cleanBV:Destroy() end
-    if cleanBG then cleanBG:Destroy() end
-
-    zeroVelocity(targetModel)
+    cleanMovers(primary)
+    hardStopModel(targetModel)
     if reached then setCollision(targetModel, true) end
 
     return reached
@@ -519,19 +527,8 @@ RunService.Heartbeat:Connect(function()
     end)
 end)
 
-local function getActiveModel()
-    local char = LP.Character
-    if not char then return nil, nil end
-    local hum = char:FindFirstChildOfClass("Humanoid")
-    local targetModel = char
-    if hum and hum.SeatPart then
-        local veh = hum.SeatPart:FindFirstAncestorOfClass("Model")
-        if veh then targetModel = veh end
-    end
-    local rootPart = targetModel.PrimaryPart or targetModel:FindFirstChildWhichIsA("BasePart")
-    return targetModel, rootPart
-end
-
+-- Snap dihapus. Posisi dari targetPart.Position + offset langsung.
+-- lockRoot dipanggil segera setelah hardStop, nggak ada delay 1.5s.
 local function moveTo(targetPart)
     if not targetPart then return end
     unlockVehicle()
@@ -551,23 +548,12 @@ local function moveTo(targetPart)
         return
     end
 
-    zeroVelocity(targetModel)
-
-    local partCF    = targetPart.CFrame
-    local partSize  = targetPart.Size
-    local snapY     = partCF.Position.Y + (partSize.Y / 2) + (rootPart.Size.Y / 2) + 0.3
-    local snapCF    = CFrame.new(
-        Vector3.new(partCF.Position.X, snapY, partCF.Position.Z)
-    ) * (CFrame.new(partCF.Position) - partCF.Position):inverse()
-    snapCF = CFrame.new(partCF.Position.X, snapY, partCF.Position.Z)
-
-    local tweenInfo = TweenInfo.new(0.25, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
-    local tween     = TweenService:Create(rootPart, tweenInfo, { CFrame = snapCF })
-    tween:Play()
-    tween.Completed:Wait()
-    zeroVelocity(targetModel)
-
-    task.wait(1.5)
+    hardStopModel(targetModel)
+    task.wait(0.1)
+    hardStopModel(targetModel)
+    task.wait(0.1)
+    hardStopModel(targetModel)
+    -- Anchor langsung, nggak tunggu 1.5s biar bus ga sempet fling
     lockRoot(rootPart)
     task.wait(0.1)
     isMovingToCheckpoint = false
@@ -674,7 +660,7 @@ local function prepareVehicle()
 
     task.wait(1)
     local seatedBus = GetMyBus()
-    if seatedBus then zeroVelocity(seatedBus) end
+    if seatedBus then hardStopModel(seatedBus) end
 end
 
 local function getPart(name, folderName)
@@ -703,7 +689,10 @@ local function startJob()
         lastCheckpointFolder = "Checkpoints"
         SetStatus("Job started — moving to first checkpoint...")
         local part = getPart(res.nextCheckpointPartName, "Checkpoints")
-        if part then moveTo(part) end
+        if part then
+            lastCheckpointCFrame = part.CFrame
+            moveTo(part)
+        end
     else
         SetStatus("Job invoke failed, retrying...")
         task.wait(2)
@@ -717,6 +706,7 @@ local function doCycleReset()
     isWaitingInZone    = false
     jobStarted         = false
     lastCheckpointName = ""
+    lastCheckpointCFrame = nil
     unlockVehicle()
     SetStatus("Income detected — waiting 3s...")
     task.wait(3)
@@ -804,9 +794,10 @@ Remotes:WaitForChild("BusJobUpdate").OnClientEvent:Connect(function(action, data
     end
 
     if action == "JobSuccess" or action == "JobCancelled" then
-        isWaitingInZone    = false
-        jobStarted         = false
-        lastCheckpointName = ""
+        isWaitingInZone      = false
+        jobStarted           = false
+        lastCheckpointName   = ""
+        lastCheckpointCFrame = nil
         SetStatus(action == "JobSuccess" and "Job success! Restarting..." or "Cancelled. Restarting...")
         task.wait(1)
         if _G.AutoFull then startJob() end
@@ -839,19 +830,26 @@ Remotes:WaitForChild("BusJobUpdate").OnClientEvent:Connect(function(action, data
                 if not _G.AutoFull then return end
                 SetStatus("Moving to final stop...")
                 local part = getPart(targetName, folder)
-                if part then moveTo(part) end
+                if part then
+                    lastCheckpointCFrame = part.CFrame
+                    moveTo(part)
+                end
                 task.wait(1.5)
                 if _G.AutoFull and not isCycleResetting and not jobStarted then
-                    isWaitingInZone    = false
-                    jobStarted         = false
-                    lastCheckpointName = ""
+                    isWaitingInZone      = false
+                    jobStarted           = false
+                    lastCheckpointName   = ""
+                    lastCheckpointCFrame = nil
                     SetStatus("Cycle done — restarting...")
                     startJob()
                 end
             else
                 SetStatus("Moving to: " .. targetName)
                 local part = getPart(targetName, folder)
-                if part then moveTo(part) end
+                if part then
+                    lastCheckpointCFrame = part.CFrame
+                    moveTo(part)
+                end
             end
         end)
     end
@@ -940,6 +938,7 @@ MainTab:CreateToggle({
             isCycleResetting     = false
             isMovingToCheckpoint = false
             lastCheckpointName   = ""
+            lastCheckpointCFrame = nil
             SetStatus("Idle")
         end
     end,
@@ -947,7 +946,7 @@ MainTab:CreateToggle({
 
 MainTab:CreateSlider({
     Name         = "Move Speed (studs/s)",
-    Range        = { 50, 350 },
+    Range        = { 50, 300 },
     Increment    = 10,
     CurrentValue = TWEEN_SPEED,
     Flag         = "TweenSpeed",
