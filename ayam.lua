@@ -35,10 +35,11 @@ _G.StartTime       = os.time()
 _G.AutoKickEnabled = false
 _G.WebhookEnabled  = false
 
-local TWEEN_SPEED      = 100
-local ARRIVE_DELAY     = 60
-local INCOME_THRESHOLD = 30_000_000
-local STAFF_GROUP_ID   = 269201883
+local TWEEN_SPEED        = 100
+local ARRIVE_DELAY       = 60
+local INCOME_THRESHOLD   = 30_000_000
+local STAFF_GROUP_ID     = 269201883
+local SNAP_FALLBACK_TIME = 20  -- detik, kalau checkpoint belum trigger langsung snap
 
 local isWaitingInZone      = false
 local jobStarted           = false
@@ -59,6 +60,7 @@ local lastCheckpointName   = ""
 local lastCheckpointFolder = "Checkpoints"
 local lastCheckpointCFrame = nil
 local isRecovering         = false
+local lastArriveTime       = 0  -- os.clock() saat moveTo selesai
 
 local RouteData        = {}
 local RouteSortedKeys  = {}
@@ -73,7 +75,6 @@ BlackScreen.Name         = "ProjectsionBlackout"
 BlackScreen.Parent       = game:GetService("CoreGui")
 BlackScreen.DisplayOrder = -1
 BlackScreen.Enabled      = false
-
 local BSFrame            = Instance.new("Frame")
 BSFrame.Parent           = BlackScreen
 BSFrame.BackgroundColor3 = Color3.fromRGB(0, 0, 0)
@@ -177,7 +178,6 @@ Players.PlayerAdded:Connect(function(p)
         end
     end)
 end)
-
 Players.PlayerRemoving:Connect(function(p) checkedPlayers[p.UserId] = nil end)
 
 task.spawn(function()
@@ -196,7 +196,6 @@ local function formatRS(amount)
     end
     return f
 end
-
 local function formatRP(v) return "Rp " .. formatRS(v) end
 
 local function getRunningTime()
@@ -230,6 +229,15 @@ local function setCollision(model, state)
     end)
 end
 
+-- lockRoot: anchor ROOT dulu baru panggil ini, nggak pernah unanchor root sendiri
+local function lockRoot(rootPart)
+    if not rootPart or not rootPart.Parent then return end
+    rootPart.Anchored               = true
+    rootPart.AssemblyLinearVelocity  = Vector3.zero
+    rootPart.AssemblyAngularVelocity = Vector3.zero
+    lockedRootPart = rootPart
+end
+
 local function unlockVehicle()
     if lockedRootPart and lockedRootPart.Parent then
         lockedRootPart.Anchored               = false
@@ -237,14 +245,6 @@ local function unlockVehicle()
         lockedRootPart.AssemblyAngularVelocity = Vector3.zero
     end
     lockedRootPart = nil
-end
-
-local function lockRoot(rootPart)
-    if not rootPart or not rootPart.Parent then return end
-    rootPart.Anchored               = true
-    rootPart.AssemblyLinearVelocity  = Vector3.zero
-    rootPart.AssemblyAngularVelocity = Vector3.zero
-    lockedRootPart = rootPart
 end
 
 local function GetMyBus()
@@ -277,7 +277,7 @@ end
 
 -- ── Flight constants ──────────────────────────────────────────────────────────
 local BUS_MAX_SPEED = 300
-local BUS_HOVER     = 7      -- studs above terrain during flight
+local BUS_HOVER     = 7
 local BUS_HOVER_MAX = 22
 local BUS_ACCEL     = 80
 local BUS_BRAKE_D   = 130
@@ -360,18 +360,17 @@ local function busBrakeSpeedCap(d)
 end
 
 -- ── PivotTo flight loop ───────────────────────────────────────────────────────
--- Model di-anchor penuh selama tween → nggak ada fling.
--- Y ke bawah: snap instant ke wantHoverY (kayak Jupiter gravity).
--- Y ke atas: lerp dt*20 (cepet naiknya, nggak lambat).
--- Nggak ada BodyVelocity/BodyGyro — PivotTo langsung tiap Heartbeat.
+-- Seluruh model di-anchor full selama tween.
+-- Landing: lockRoot(root) DULU sebelum unanchor parts lain → nggak ada gap fling.
+-- Y ke bawah: snap instant. Y ke atas: lerp dt*20.
 
 local isFlying = false
 
-local function anchorModel(model, state)
+local function anchorAll(model, state)
     pcall(function()
         for _, p in ipairs(model:GetDescendants()) do
             if p:IsA("BasePart") then
-                p.Anchored = state
+                p.Anchored                = state
                 p.AssemblyLinearVelocity  = Vector3.zero
                 p.AssemblyAngularVelocity = Vector3.zero
             end
@@ -399,17 +398,15 @@ local function flyToCheckpoint(targetPos)
     local flatNow    = Vector3.new(primary.Position.X, 0, primary.Position.Z)
 
     if (flatNow - flatTarget).Magnitude <= BUS_ARRIVE then
-        hardStopModel(targetModel)
         return true
     end
 
     isFlying = true
 
-    -- Anchor full model — PivotTo jalan di anchored parts, physics nggak bisa fling
-    anchorModel(targetModel, true)
-    if targetModel ~= char then anchorModel(char, true) end
+    -- Anchor semua parts sebelum gerak apapun
+    anchorAll(targetModel, true)
+    if targetModel ~= char then anchorAll(char, true) end
 
-    -- Noclip tiap frame, paksa CanCollide false
     local noclipConn = RunService.Heartbeat:Connect(function()
         pcall(function()
             for _, p in ipairs(targetModel:GetDescendants()) do
@@ -423,10 +420,7 @@ local function flyToCheckpoint(targetPos)
 
     busRefreshRay(true)
 
-    -- Offset model pivot ke primary — biar PivotTo selalu narget posisi primary
     local pivotOffset = targetModel:GetPivot():ToObjectSpace(primary.CFrame)
-    -- pivotOffset = modelPivot:Inverse() * primaryCF
-    -- Mau primary di newPos → modelPivotCF = primaryCF * pivotOffset:Inverse()
 
     local curSpeed     = 0
     local curDecel     = 0
@@ -434,7 +428,7 @@ local function flyToCheckpoint(targetPos)
     local minDist      = math.huge
     local reached      = false
     local maxSpd       = math.min(TWEEN_SPEED, BUS_MAX_SPEED)
-    local hoverY       = primary.Position.Y  -- Y ditrack terpisah
+    local hoverY       = primary.Position.Y
 
     while _G.AutoFull do
         local dt = math.clamp(RunService.Heartbeat:Wait(), 0.005, 0.07)
@@ -460,7 +454,6 @@ local function flyToCheckpoint(targetPos)
             curSpeed = math.max(curSpeed - curDecel * dt, desired)
         end
 
-        -- Ground detection
         local groundY  = busFindGroundY(pos)
         local lookDist = math.min(curSpeed * 0.45, 70)
         local aheadY   = busLookaheadGroundY(pos, dirFlat, lookDist)
@@ -470,44 +463,69 @@ local function flyToCheckpoint(targetPos)
 
         local wantHoverY = math.min(terrainPeak + BUS_HOVER, terrainPeak + BUS_HOVER_MAX)
 
-        -- Y ke bawah: snap instant — nggak ada smoothing, langsung ke tanah
-        -- Y ke atas: lerp dt*20 — naik cepet tapi nggak glitchy
+        -- Turun: snap instant. Naik: lerp cepet.
         if wantHoverY <= hoverY then
             hoverY = wantHoverY
         else
             hoverY = hoverY + (wantHoverY - hoverY) * math.min(dt * 20, 1)
         end
 
-        -- Horizontal step
         local velH   = dirFlat * curSpeed
         local newPos = Vector3.new(pos.X + velH.X * dt, hoverY, pos.Z + velH.Z * dt)
 
-        -- Rotation smooth
         if curSpeed > 0.5 then
             local wantLook = CFrame.lookAt(newPos, newPos + Vector3.new(velH.X, 0, velH.Z))
             smoothedLook   = smoothedLook:Lerp(wantLook, BUS_TURN)
         end
 
-        -- CFrame untuk primary di newPos, lalu konvert ke model pivot CFrame
-        local primaryCF   = (smoothedLook - smoothedLook.Position) + newPos
-        local modelCF     = primaryCF * pivotOffset:Inverse()
-
+        local primaryCF = (smoothedLook - smoothedLook.Position) + newPos
+        local modelCF   = primaryCF * pivotOffset:Inverse()
         pcall(function() targetModel:PivotTo(modelCF) end)
     end
 
     noclipConn:Disconnect()
     isFlying = false
 
-    -- Unanchor semua — lockRoot akan re-anchor root setelahnya
-    anchorModel(targetModel, false)
-    if targetModel ~= char then anchorModel(char, false) end
+    -- URUTAN KRITIS: lockRoot dulu baru unanchor parts lain
+    -- Root tetap anchored → nggak ada celah physics fling
+    lockRoot(primary)
+    anchorAll(targetModel, false)
+    if targetModel ~= char then anchorAll(char, false) end
+    -- Root sudah di-anchor ulang oleh lockRoot, jadi fling impossible
+    primary.Anchored               = true
+    primary.AssemblyLinearVelocity  = Vector3.zero
+    primary.AssemblyAngularVelocity = Vector3.zero
 
     hardStopModel(targetModel)
     if reached then setCollision(targetModel, true) end
     return reached
 end
 
--- ── moveTo: posisi dari targetPart.Position + offset, langsung lockRoot ──────
+-- ── Fallback snap: kalau 20s setelah moveTo checkpoint belum trigger, PivotTo langsung ──
+local function snapToCheckpoint(targetPart)
+    if not targetPart then return end
+    local targetModel, rootPart = getActiveModel()
+    if not targetModel or not rootPart then return end
+    SetStatus("Fallback snap ke checkpoint...")
+    -- Anchor dulu sebelum PivotTo, biar nggak fling
+    anchorAll(targetModel, true)
+    local snapCF = targetPart.CFrame + Vector3.new(0, 4, 0)
+    pcall(function() targetModel:PivotTo(snapCF) end)
+    hardStopModel(targetModel)
+    lockRoot(rootPart)
+    -- Unanchor non-root
+    pcall(function()
+        for _, p in ipairs(targetModel:GetDescendants()) do
+            if p:IsA("BasePart") and p ~= rootPart then
+                p.Anchored                = false
+                p.AssemblyLinearVelocity  = Vector3.zero
+                p.AssemblyAngularVelocity = Vector3.zero
+            end
+        end
+    end)
+    SetStatus("Snap selesai — waiting...")
+end
+
 local function moveTo(targetPart)
     if not targetPart then return end
     unlockVehicle()
@@ -521,18 +539,29 @@ local function moveTo(targetPart)
         return
     end
 
-    local targetModel, rootPart = getActiveModel()
-    if not targetModel or not rootPart then
-        isMovingToCheckpoint = false
-        return
-    end
+    -- Catat waktu tiba
+    lastArriveTime = os.clock()
 
-    hardStopModel(targetModel)
-    task.wait(0.1)
-    hardStopModel(targetModel)
-    -- Anchor langsung tanpa delay — ban nggak sempat fling
-    lockRoot(rootPart)
-    task.wait(0.1)
+    -- Root sudah di-anchor di flyToCheckpoint landing
+    -- Fallback: spawn watcher, kalau 20s belum ada event baru → snap
+    local snapTargetPart = targetPart
+    task.spawn(function()
+        local arriveSnapshot = lastArriveTime
+        task.wait(SNAP_FALLBACK_TIME)
+        -- Kalau lastArriveTime belum berubah (artinya belum moveTo lagi)
+        -- dan masih AutoFull dan bukan lagi moving
+        if _G.AutoFull
+        and not isMovingToCheckpoint
+        and not isCycleResetting
+        and lastArriveTime == arriveSnapshot
+        and lastCheckpointName ~= "" then
+            local freshPart = snapTargetPart
+            if freshPart and freshPart.Parent then
+                snapToCheckpoint(freshPart)
+            end
+        end
+    end)
+
     isMovingToCheckpoint = false
 end
 
@@ -939,6 +968,15 @@ MainTab:CreateSlider({
     CurrentValue = ARRIVE_DELAY,
     Flag         = "ArriveDelay",
     Callback     = function(Value) ARRIVE_DELAY = Value end,
+})
+
+MainTab:CreateSlider({
+    Name         = "Snap Fallback Delay (seconds)",
+    Range        = { 5, 60 },
+    Increment    = 5,
+    CurrentValue = SNAP_FALLBACK_TIME,
+    Flag         = "SnapFallback",
+    Callback     = function(Value) SNAP_FALLBACK_TIME = Value end,
 })
 
 MainTab:CreateToggle({
