@@ -1,11 +1,5 @@
--- AutoBarista-Jakarta + WindUI  |  Lua 5.1 / Roblox executor
--- WindUI: https://raw.githubusercontent.com/Footagesus/WindUI/main/dist/main.lua
-
 if not game:IsLoaded() then game.Loaded:Wait() end
 
---=====================================================================
--- 1) SERVICES & VARIABLES
---=====================================================================
 local RS         = game:GetService("ReplicatedStorage")
 local Players    = game:GetService("Players")
 local VIM        = game:GetService("VirtualInputManager")
@@ -42,9 +36,6 @@ _G.__baristaAuto = B
 local pending = {}
 local Barista  = nil
 
---=====================================================================
--- 2) STATS
---=====================================================================
 local _totalEarned   = 0
 local _activeSeconds = 0
 local _farmTickStart = nil
@@ -116,10 +107,6 @@ task.spawn(function()
         end
     end)
 end)
-
---=====================================================================
--- 3) HELPERS
---=====================================================================
 
 local function log(fmt, ...)
     local s = select("#", ...) > 0 and string.format(fmt, ...) or fmt
@@ -207,11 +194,6 @@ local function stationPart(name)
     return s.PrimaryPart or s:FindFirstChildWhichIsA("BasePart", true)
 end
 
--- =====================================================================
--- MOVEMENT — dua fungsi, dua tujuan
--- =====================================================================
-
--- pivotTo: teleport sekali, hanya untuk NPC dialog manager di startJob
 local function pivotTo(pos)
     local c, root = character()
     if not root then return false end
@@ -221,9 +203,8 @@ local function pivotTo(pos)
     return true
 end
 
--- walkTo: Humanoid:MoveTo untuk semua gerakan normal
-local WALK_TIMEOUT = 12   -- detik sebelum menyerah
-local WALK_ARRIVE  = 5    -- radius "sudah sampai" (studs)
+local WALK_TIMEOUT = 12
+local WALK_ARRIVE  = 5
 
 local function walkTo(pos)
     local c, root = character()
@@ -248,7 +229,7 @@ local function walkTo(pos)
             break
         end
         if tick() - lastReissue >= 4 then
-            hum:MoveTo(pos)   -- re-issue supaya tidak stuck di halangan
+            hum:MoveTo(pos)
             lastReissue = tick()
         end
         task.wait(0.1)
@@ -258,8 +239,6 @@ local function walkTo(pos)
     if arrived then task.wait(SETTLE) end
     return arrived
 end
-
--- =====================================================================
 
 local function onShift()
     return workspace:FindFirstChild("BaristaCustomers") ~= nil
@@ -401,9 +380,40 @@ local function speedUpCustomers()
     end
 end
 
---=====================================================================
--- 4) BARISTA LOOP
---=====================================================================
+local WAIT_CF      = CFrame.new(-2.068, 23.345, 8425.705, 0.638, 0, -0.770, 0, 1, 0, 0.770, 0, 0.638)
+local WAIT_TRIES   = 3
+local COUNTER_WAIT = 90
+
+local function customerAtCounter()
+    local c = counter()
+    if not c or not TAKE[c.action] then return false end
+    local arrived = B.newOrderAt or c.seenAt
+    return arrived ~= nil and (os.clock() - arrived) >= 3.8
+end
+
+local function goToWaitSpot()
+    ensureBarista(20)
+
+    local reached = false
+    for i = 1, WAIT_TRIES do
+        if walkTo(WAIT_CF.Position) then
+            reached = true
+            break
+        end
+        log("waypoint belum sampai (%d/%d)", i, WAIT_TRIES)
+    end
+
+    if reached then
+        local c, root = character()
+        if root then c:PivotTo(CFrame.new(root.Position) * WAIT_CF.Rotation) end
+        log("sampai di waypoint")
+    end
+
+    local ready = waitFor(function()
+        return not B.running or customerAtCounter()
+    end, COUNTER_WAIT)
+    log(ready and "pelanggan di kasir" or "timeout nunggu kasir")
+end
 
 function B.startJob()
     if onShift() then return true end
@@ -416,7 +426,7 @@ function B.startJob()
     local _, root = character()
     local hrp     = mgr:FindFirstChild("HumanoidRootPart") or mgr:FindFirstChildWhichIsA("BasePart", true)
     if root and hrp and (root.Position - hrp.Position).Magnitude > 10 then
-        pivotTo(hrp.Position)   -- satu-satunya tempat pivotTo dipakai
+        pivotTo(hrp.Position)
     end
 
     local opened = false
@@ -432,6 +442,7 @@ function B.startJob()
     if not waitFor(onShift, 5) then return nil, "job tidak aktif" end
     B.cup, B.lastOrder, pending.pick, pending.brew = nil, nil, nil, nil
     log("job aktif")
+    goToWaitSpot()
     return true
 end
 
@@ -590,9 +601,6 @@ function B.stop()
     log("loop berhenti")
 end
 
---=====================================================================
--- 5) WIND UI
---=====================================================================
 local Wind = loadstring(game:HttpGet(
     "https://raw.githubusercontent.com/Footagesus/WindUI/main/dist/main.lua"
 ))()
@@ -610,7 +618,6 @@ local Window = Wind:CreateWindow({
     },
 })
 
----- TAB: Autofarm ----
 local FarmTab = Window:Tab({ Title = "Autofarm", Icon = "coffee" })
 
 FarmTab:Toggle({
@@ -646,7 +653,6 @@ FarmTab:Button({
     end,
 })
 
----- TAB: Settings ----
 local SettingsTab = Window:Tab({ Title = "Settings", Icon = "settings" })
 
 SettingsTab:Slider({
@@ -674,7 +680,6 @@ SettingsTab:Button({
     end,
 })
 
----- TAB: Stats ----
 local StatsTab = Window:Tab({ Title = "Stats", Icon = "bar-chart-2" })
 
 statTimer   = StatsTab:Paragraph({ Title = "Session Timer",  Desc = "00:00:00" })
@@ -695,7 +700,6 @@ task.spawn(function()
     end
 end)
 
----- TAB: Misc ----
 local MiscTab = Window:Tab({ Title = "Misc", Icon = "music" })
 
 MiscTab:Button({
@@ -730,9 +734,6 @@ MiscTab:Button({
     end,
 })
 
---=====================================================================
--- 6) START
---=====================================================================
 setupUi()
 print("[auto] WindUI siap — aktifkan Auto Barista di tab Autofarm")
 print("[auto] B.stop() | B.status() | B.run() tersedia di console")
