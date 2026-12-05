@@ -1,6 +1,10 @@
 -- Lua | Projectsion DEJP | Roblox Client Script
 -- Rayfield Gen2 | Runtime: executor (Arceus X / Delta)
 
+if not game:IsLoaded() then
+    game.Loaded:Wait()
+end
+
 local Rayfield = loadstring(game:HttpGet("https://sirius.menu/gen2"))()
 
 local Players           = game:GetService("Players")
@@ -10,20 +14,42 @@ local TweenService      = game:GetService("TweenService")
 local RunService        = game:GetService("RunService")
 local CoreGui           = game:GetService("CoreGui")
 
+local player = Players.LocalPlayer
+while not player do
+    Players:GetPropertyChangedSignal("LocalPlayer"):Wait()
+    player = Players.LocalPlayer
+end
+
+local function waitForPath(root, timeout, ...)
+    local current = root
+    for _, name in ipairs({ ... }) do
+        if not current then
+            return nil
+        end
+        current = current:WaitForChild(name, timeout or 10)
+    end
+    return current
+end
+
 -- ============================================================
 -- ANTI PAUSE & ANTI AFK
 -- ============================================================
 local pauseGui = CoreGui:FindFirstChild("RobloxNetworkPauseNotification")
 if pauseGui then pauseGui.Enabled = false end
 
-game:GetService("Players").LocalPlayer.Idled:Connect(function()
-    game:GetService("VirtualUser"):CaptureController()
-    game:GetService("VirtualUser"):ClickButton2(Vector2.new())
+player.Idled:Connect(function()
+    local vu = game:GetService("VirtualUser")
+    vu:CaptureController()
+    vu:ClickButton2(Vector2.new())
 end)
 
-local player    = Players.LocalPlayer
 local character = player.Character or player.CharacterAdded:Wait()
 local hrp       = character:WaitForChild("HumanoidRootPart")
+
+player.CharacterAdded:Connect(function(newChar)
+    character = newChar
+    hrp       = newChar:WaitForChild("HumanoidRootPart", 10)
+end)
 
 -- ============================================================
 -- COURIER JOB STATE
@@ -143,47 +169,65 @@ local function findLocationByPosition(pos, tolerance)
     return nil, nil, closestDist
 end
 
-local MoveArrow = ReplicatedStorage.General.MoveArrow
-MoveArrow.OnClientEvent:Connect(function(pos)
-    if currentState == nil then
-        if typeof(pos) == "Vector3" and hrp then
-            hrp.CFrame = CFrame.new(pos + Vector3.new(0, 5, 0))
-        end
-    elseif currentState == "Spawn" then
-        if typeof(pos) == "Vector3" then
-            local name, data = findLocationByPosition(pos)
-            if data then
-                lastestdetectedName   = name
-                lastestdetectedCframe = data.CFrame
-            else
-                lastestdetectedName   = nil
-                lastestdetectedCframe = CFrame.new(pos)
+local MoveArrow = waitForPath(ReplicatedStorage, 10, "General", "MoveArrow")
+if MoveArrow then
+    MoveArrow.OnClientEvent:Connect(function(pos)
+        if currentState == nil then
+            if typeof(pos) == "Vector3" and hrp and hrp.Parent then
+                hrp.CFrame = CFrame.new(pos + Vector3.new(0, 5, 0))
+            end
+        elseif currentState == "Spawn" then
+            if typeof(pos) == "Vector3" then
+                local name, data = findLocationByPosition(pos)
+                if data then
+                    lastestdetectedName   = name
+                    lastestdetectedCframe = data.CFrame
+                else
+                    lastestdetectedName   = nil
+                    lastestdetectedCframe = CFrame.new(pos)
+                end
             end
         end
-    end
-end)
+    end)
+else
+    warn("[Projectsion] ReplicatedStorage.General.MoveArrow not found")
+end
 
 local function teleportToJob()
-    local Event = ReplicatedStorage.Job.General.Remotes.Client.SetJob
-    Event:InvokeServer("CourierDriver")
-    local job    = workspace:FindFirstChild("Job")
+    local setJobEvent = waitForPath(ReplicatedStorage, 10, "Job", "General", "Remotes", "Client", "SetJob")
+    if setJobEvent then
+        setJobEvent:InvokeServer("CourierDriver")
+    end
+
+    local job    = Workspace:FindFirstChild("Job")
     local driver = job and job:FindFirstChild("CourierDriver")
     local start  = driver and driver:FindFirstChild("Start")
-    if not start and hrp then
+    if not start and hrp and hrp.Parent then
         hrp.CFrame = CFrame.new(-482.514832, 8.28940201, -220.797409, 0, 0, 1, 0, 1, -0, -1, 0, 0)
     end
     task.wait(1)
     currentState = "Spawn"
-    if workspace.Job.CourierDriver.Start.Start:FindFirstChild("ProximityPrompt") then
-        fireproximityprompt(workspace.Job.CourierDriver.Start.Start.ProximityPrompt)
+
+    job    = Workspace:FindFirstChild("Job")
+    driver = job and job:FindFirstChild("CourierDriver")
+    start  = driver and driver:FindFirstChild("Start")
+    local startInner  = start and start:FindFirstChild("Start")
+    local startPrompt = startInner and startInner:FindFirstChild("ProximityPrompt")
+    if startPrompt then
+        fireproximityprompt(startPrompt)
     end
     task.wait(2)
-    if hrp then
-        hrp.CFrame = CFrame.new(workspace.Job.CourierDriver.CarSpawns.Prompt1.Position)
+
+    local carSpawns = driver and driver:FindFirstChild("CarSpawns")
+    local prompt1   = carSpawns and carSpawns:FindFirstChild("Prompt1")
+    if prompt1 and hrp and hrp.Parent then
+        hrp.CFrame = CFrame.new(prompt1.Position)
     end
     task.wait(1)
-    if workspace.Job.CourierDriver.CarSpawns.Prompt1:FindFirstChild("ProximityPrompt") then
-        fireproximityprompt(workspace.Job.CourierDriver.CarSpawns.Prompt1.ProximityPrompt)
+
+    local carPrompt = prompt1 and prompt1:FindFirstChild("ProximityPrompt")
+    if carPrompt then
+        fireproximityprompt(carPrompt)
     end
 end
 
@@ -206,47 +250,48 @@ local function main()
     local v173
 
     local function spawnSelectedVehicle()
-        local vehicleName  = selectedVehicle
-        local vehicleFrame = player.PlayerGui.JobGui.Canvas.JobInterfaces.CarSpawner.AvailableCars:FindFirstChild(vehicleName)
-
-        if vehicleFrame then
-            local lockedFrame = vehicleFrame:FindFirstChild("Locked")
-            if lockedFrame and lockedFrame:IsA("GuiObject") and not lockedFrame.Visible then
-                ReplicatedStorage.Job.General.Remotes.Client.SpawnCar:FireServer(vehicleName)
-                local s = tick()
-                while tick() - s < 5 do
-                    local pc = Workspace.PlayerCars:FindFirstChild(player.Name .. "sCar")
-                    if pc then return pc end
-                    task.wait(0.1)
-                end
-                return nil
-            end
+        local playerGui     = player:FindFirstChildOfClass("PlayerGui") or player:WaitForChild("PlayerGui", 10)
+        local availableCars = waitForPath(playerGui, 10, "JobGui", "Canvas", "JobInterfaces", "CarSpawner", "AvailableCars")
+        local spawnCarEvent = waitForPath(ReplicatedStorage, 10, "Job", "General", "Remotes", "Client", "SpawnCar")
+        if not availableCars or not spawnCarEvent then
+            return nil
         end
 
-        for _, name in ipairs(vehiclelist) do
-            local frame = player.PlayerGui.JobGui.Canvas.JobInterfaces.CarSpawner.AvailableCars:FindFirstChild(name)
-            if frame then
-                local locked = frame:FindFirstChild("Locked")
-                if locked and locked:IsA("GuiObject") and not locked.Visible then
-                    ReplicatedStorage.Job.General.Remotes.Client.SpawnCar:FireServer(name)
-                    local s = tick()
-                    while tick() - s < 5 do
-                        local pc = Workspace.PlayerCars:FindFirstChild(player.Name .. "sCar")
-                        if pc then return pc end
-                        task.wait(0.1)
-                    end
-                    return nil
+        local function trySpawn(carName)
+            local frame = availableCars:FindFirstChild(carName)
+            if not frame then return false, nil end
+            local locked = frame:FindFirstChild("Locked")
+            if locked and locked:IsA("GuiObject") and not locked.Visible then
+                spawnCarEvent:FireServer(carName)
+                local s = tick()
+                while tick() - s < 5 do
+                    local playerCars = Workspace:FindFirstChild("PlayerCars")
+                    local pc         = playerCars and playerCars:FindFirstChild(player.Name .. "sCar")
+                    if pc then return true, pc end
+                    task.wait(0.1)
                 end
+                return true, nil
             end
+            return false, nil
+        end
+
+        local matched, pc = trySpawn(selectedVehicle)
+        if matched then return pc end
+
+        for _, name in ipairs(vehiclelist) do
+            matched, pc = trySpawn(name)
+            if matched then return pc end
         end
         return nil
     end
 
     local function spawnVehiclerer()
-        local start = tick()
+        local start      = tick()
+        local playerCars = Workspace:WaitForChild("PlayerCars", 10)
         v173 = nil
         repeat
-            v173 = workspace:WaitForChild("PlayerCars"):FindFirstChild(player.Name .. "sCar")
+            playerCars = playerCars or Workspace:FindFirstChild("PlayerCars")
+            v173       = playerCars and playerCars:FindFirstChild(player.Name .. "sCar")
             task.wait()
         until v173 or tick() - start > 10 or not autofarmstart
         if not v173 or not autofarmstart then return false end
@@ -255,7 +300,8 @@ local function main()
         if not humanoid then return false end
         task.wait(1)
 
-        local promptdriveseat = v173:WaitForChild("DriveSeat"):FindFirstChild("DrivePrompt")
+        local driveSeat       = v173:WaitForChild("DriveSeat", 10)
+        local promptdriveseat = driveSeat and driveSeat:FindFirstChild("DrivePrompt")
         if not promptdriveseat then return false end
         promptdriveseat.Enabled = true
         fireproximityprompt(promptdriveseat)
@@ -333,7 +379,8 @@ local function main()
             _Parent2.PrimaryPart = humanoid.SeatPart
             _PrimaryPart         = _Parent2.PrimaryPart
 
-            local waypoint = workspace:FindFirstChild("General") and workspace.General:FindFirstChild("Waypoint")
+            local general  = Workspace:FindFirstChild("General")
+            local waypoint = general and general:FindFirstChild("Waypoint")
             if not waypoint then
                 task.wait(0.5)
             else
@@ -366,12 +413,12 @@ local function main()
                 if lastWaypointCFrame ~= nil and waypointCFrame == lastWaypointCFrame then
                     task.wait(0.5)
                 else
-                    workspace.Gravity = 0
+                    Workspace.Gravity = 0
                     resetVelocity()
                     v191(_PrimaryPart.CFrame + Vector3.new(0, 1000, 0), 0)
                     v191(waypointCFrame + Vector3.new(0, 1000, 0), 0)
                     v191(waypointCFrame, teleportTime)
-                    workspace.Gravity = 196.2
+                    Workspace.Gravity = 196.2
                     resetVelocity()
                     task.wait(1.2)
                     lastWaypointCFrame = waypointCFrame
@@ -379,7 +426,7 @@ local function main()
             end
         end
 
-        workspace.Gravity = 196.2
+        Workspace.Gravity = 196.2
         resetVelocity()
         task.wait(0.5)
     end
@@ -482,7 +529,7 @@ local function raceTweenTo(model, targetCFrame, duration)
         raceResetVelocity(model)
     end)
 
-    workspace.Gravity = 0
+    Workspace.Gravity = 0
     raceResetVelocity(model)
 
     local tweenInfo = TweenInfo.new(duration, Enum.EasingStyle.Linear, Enum.EasingDirection.InOut)
@@ -491,7 +538,7 @@ local function raceTweenTo(model, targetCFrame, duration)
     tween.Completed:Wait()
     cfValue:Destroy()
 
-    workspace.Gravity = 196.2
+    Workspace.Gravity = 196.2
     raceResetVelocity(model)
 
     noclipConn:Disconnect()
@@ -508,15 +555,19 @@ local function raceInstantTo(model, targetCFrame)
     local hum = char2:FindFirstChildOfClass("Humanoid")
     if not hum or not hum.SeatPart then return end
     model.PrimaryPart = hum.SeatPart
-    workspace.Gravity = 0
+    Workspace.Gravity = 0
     model:PivotTo(targetCFrame)
     raceResetVelocity(model)
-    workspace.Gravity = 196.2
+    Workspace.Gravity = 196.2
 end
 
--- doc 2 runRaceLoop: remote listen + task.wait(12), raceTweenTo doc 1
 local function runRaceLoop()
-    local ShowRaceTrack = ReplicatedStorage.Race.Remotes.ShowRaceTrack
+    local ShowRaceTrack = waitForPath(ReplicatedStorage, 10, "Race", "Remotes", "ShowRaceTrack")
+    if not ShowRaceTrack then
+        warn("[AutoRace] ReplicatedStorage.Race.Remotes.ShowRaceTrack not found")
+        raceRunning = false
+        return
+    end
 
     while raceRunning do
         local char2   = player.Character or player.CharacterAdded:Wait()
@@ -613,7 +664,7 @@ autoJobTab:CreateToggle({
             task.spawn(main)
         else
             countdownTime     = 0
-            workspace.Gravity = 196.2
+            Workspace.Gravity = 196.2
             lastEarned        = 0
             currentHourlyRate = 0
         end
@@ -634,20 +685,23 @@ autoRaceTab:CreateSlider({
     end,
 })
 
-autoRaceTab:CreateToggle({
+local autoRaceToggle
+autoRaceToggle = autoRaceTab:CreateToggle({
     name     = "Start Auto Race",
     callback = function(state)
         if state then
-            local char2   = player.Character or player.CharacterAdded:Wait()
+            local _       = player.Character or player.CharacterAdded:Wait()
             local vehicle = getRaceVehicle()
 
             if not vehicle then
-                Rayfield:Notify({
+                window:Notify({
                     title    = "Auto Race",
                     content  = "Spawn your car first before starting the auto race.",
                     duration = 5,
                 })
-                Rayfield.Flags["Start Auto Race"] = false
+                if autoRaceToggle then
+                    autoRaceToggle:Set(false)
+                end
                 return
             end
 
@@ -723,19 +777,24 @@ miscTab:CreateButton({
 miscTab:CreateButton({
     name     = "Open Basic Box (instant)",
     callback = function()
+        local rollBox = waitForPath(ReplicatedStorage, 5, "Box", "Remotes", "Client", "RollBox")
+        if not rollBox then
+            warn("[Projectsion] RollBox remote not found")
+            return
+        end
         task.spawn(function()
-            for i = 1, 50 do
+            for _ = 1, 50 do
                 task.wait(0.05)
-                ReplicatedStorage.Box.Remotes.Client.RollBox:FireServer("BasicBox")
+                rollBox:FireServer("BasicBox")
             end
         end)
     end,
 })
 
 -- ── GASHAPON AUTO SPIN ──────────────────────────────────────
-local spinEvent     = ReplicatedStorage:WaitForChild("Gashapon"):WaitForChild("Events"):WaitForChild("Spin")
-local notifEvent    = ReplicatedStorage:WaitForChild("General"):WaitForChild("NotificatePlayer")
-local showInterface = ReplicatedStorage:WaitForChild("Gashapon"):WaitForChild("Events"):WaitForChild("ShowInterface")
+local spinEvent     = waitForPath(ReplicatedStorage, 10, "Gashapon", "Events", "Spin")
+local notifEvent    = waitForPath(ReplicatedStorage, 10, "General", "NotificatePlayer")
+local showInterface = waitForPath(ReplicatedStorage, 10, "Gashapon", "Events", "ShowInterface")
 
 local gashaponConfig = {
     IsRunning = false,
@@ -781,20 +840,22 @@ miscTab:CreateSlider({
     end,
 })
 
-showInterface.OnClientEvent:Connect(function(itemType, priceStr, colors)
-    if not gashaponConfig.IsRunning then return end
-    local colorInfo = ""
-    if colors and type(colors) == "table" and typeof(colors[1]) == "Color3" then
-        local c = colors[1]
-        colorInfo = string.format(" | Color: R=%.2f G=%.2f B=%.2f", c.R, c.G, c.B)
-    end
-    print(string.format("[Gashapon] #%d → %s | %s%s",
-        gashaponConfig.SpinCount,
-        tostring(itemType),
-        tostring(priceStr),
-        colorInfo
-    ))
-end)
+if showInterface then
+    showInterface.OnClientEvent:Connect(function(itemType, priceStr, colors)
+        if not gashaponConfig.IsRunning then return end
+        local colorInfo = ""
+        if colors and type(colors) == "table" and typeof(colors[1]) == "Color3" then
+            local c = colors[1]
+            colorInfo = string.format(" | Color: R=%.2f G=%.2f B=%.2f", c.R, c.G, c.B)
+        end
+        print(string.format("[Gashapon] #%d → %s | %s%s",
+            gashaponConfig.SpinCount,
+            tostring(itemType),
+            tostring(priceStr),
+            colorInfo
+        ))
+    end)
+end
 
 miscTab:CreateToggle({
     name     = "Auto Spin Gashapon",
@@ -802,16 +863,24 @@ miscTab:CreateToggle({
         gashaponConfig.IsRunning = state
 
         if state then
+            if not spinEvent or not showInterface then
+                warn("[Gashapon] Gashapon remotes not found")
+                gashaponConfig.IsRunning = false
+                return
+            end
+
             gashaponConfig.SpinCount = 0
             if killConn then killConn:Disconnect() end
-            killConn = notifEvent.OnClientEvent:Connect(function(...)
-                for _, msg in ipairs({ ... }) do
-                    if type(msg) == "string" and msg:find("Not enough currency") then
-                        gashaponConfig.IsRunning = false
-                        if killConn then killConn:Disconnect(); killConn = nil end
+            if notifEvent then
+                killConn = notifEvent.OnClientEvent:Connect(function(...)
+                    for _, msg in ipairs({ ... }) do
+                        if type(msg) == "string" and msg:find("Not enough currency") then
+                            gashaponConfig.IsRunning = false
+                            if killConn then killConn:Disconnect(); killConn = nil end
+                        end
                     end
-                end
-            end)
+                end)
+            end
 
             task.spawn(function()
                 print("[Gashapon] Starting " .. gashaponConfig.TotalSpin .. "x on [" .. gashaponConfig.ItemType .. "]")
