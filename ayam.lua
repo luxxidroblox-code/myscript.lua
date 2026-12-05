@@ -1,115 +1,309 @@
 if not game:IsLoaded() then game.Loaded:Wait() end
 task.wait(1)
 
-local function unfreezeTable(t)
-    if type(t) == "table" then
-        pcall(function()
-            if setreadonly    then setreadonly(t, false)  end
-            if table.unfreeze then table.unfreeze(t)      end
-            if make_writeable then make_writeable(t)      end
-        end)
-        for _, v in pairs(t) do
-            if type(v) == "table" then unfreezeTable(v) end
+if not getgenv().__DDSC_BYPASSED then
+    getgenv().__DDSC_BYPASSED = true
+
+    local getinfo = getinfo or debug.getinfo
+    local DEBUG = false
+    local hookedFunctions = {}
+    local patchedTables = setmetatable({}, { __mode = "k" })
+
+    local DETECTOR_KEYS = {
+        indexInstance = true,
+        newindexInstance = true,
+        namecallEnum = true,
+        indexEnum = true,
+    }
+
+    local function logStatus(message)
+        if DEBUG then
+            warn("[projectsion] " .. tostring(message))
         end
     end
-end
 
-local function falsifyIndexInstance()
-    if not getgc then return end
-    for _, v in pairs(getgc(true)) do
-        pcall(function()
-            local idx = rawget(v, "indexInstance")
-            if type(idx) == "table" and idx[1] == "kick" then
-                setreadonly(v, false)
-                v.tvk = { "kick", function()
-                    return game.Workspace:WaitForChild("")
-                end }
-                setreadonly(v, true)
-            end
-        end)
-    end
-end
-
-local function hiadonis()
-    local Detected = filtergc("function", {
-        Constants      = { " - On Xbox", " - On mobile", "_" },
-        IgnoreExecutor = true,
-    }, true)
-    if not Detected then
-        warn("[projectsion] filtergc miss")
+    local function safeHook(targetFn, replacementFn)
+        if typeof(targetFn) ~= "function" or hookedFunctions[targetFn] then
+            return false
+        end
+        local ok, originalFn = pcall(hookfunction, targetFn, replacementFn)
+        if ok and typeof(originalFn) == "function" then
+            hookedFunctions[targetFn] = originalFn
+            return true
+        end
         return false
     end
 
-    local s, l, a, n, f = debug.info(Detected, "slanf")
-    warn("[projectsion] Detected located.")
-
-    local targetDebug = (typeof(REnv) == "table" and REnv.debug) or debug
-    local origDebugInfo
-    if targetDebug and targetDebug.info then
-        origDebugInfo = hookfunction(targetDebug.info, newcclosure(function(fn, fmt, ...)
-            if fn == Detected and fmt == "slanf" then return s, l, a, n, f end
-            return origDebugInfo(fn, fmt, ...)
-        end))
+    local function setTableReadonly(targetTable, isReadonly)
+        if typeof(targetTable) ~= "table" then
+            return
+        end
+        pcall(function()
+            if not isReadonly then
+                if setreadonly then
+                    setreadonly(targetTable, false)
+                end
+                if table.unfreeze then
+                    table.unfreeze(targetTable)
+                end
+                if make_writeable then
+                    make_writeable(targetTable)
+                end
+            elseif setreadonly then
+                setreadonly(targetTable, true)
+            end
+        end)
     end
 
-    hookfunction(Detected, newcclosure(function(...)
-        return coroutine.yield(coroutine.running())
-    end))
+    local function unfreezeTable(targetTable, visited)
+        if typeof(targetTable) ~= "table" then
+            return
+        end
+        visited = visited or {}
+        if visited[targetTable] then
+            return
+        end
+        visited[targetTable] = true
 
-    local Kill = filtergc("function", {
-        Constants = { "Kill", "Variables", "Process" }, IgnoreExecutor = true,
-    }, true)
-    if Kill then
-        warn("[projectsion] Kill located.")
-        hookfunction(Kill, newcclosure(function(...) end))
-    end
-
-    local Log = filtergc("function", {
-        Constants = { "Log", "Logs", "LogMessage" }, IgnoreExecutor = true,
-    }, true)
-    if Log then
-        warn("[projectsion] Log located.")
-        hookfunction(Log, newcclosure(function(...) end))
-    end
-
-    setthreadidentity(2)
-    for _, v in getgc(true) do
-        if typeof(v) == "table" then
-            unfreezeTable(v)
-            local dk = rawget(v, "Detected")
-            local kk = rawget(v, "Kill")
-            local lk = rawget(v, "Log")
-            if dk ~= nil then
-                pcall(rawset, v, "Detected", function() return false end)
-            end
-            if typeof(dk) == "function" and dk ~= Detected then
-                pcall(hookfunction, dk, function(...) return true end)
-            end
-            if typeof(kk) == "function" and kk ~= Kill then
-                pcall(hookfunction, kk, function(...) end)
-            end
-            if typeof(lk) == "function" and lk ~= Log then
-                pcall(hookfunction, lk, function(...) end)
+        setTableReadonly(targetTable, false)
+        for _, childValue in pairs(targetTable) do
+            if typeof(childValue) == "table" then
+                unfreezeTable(childValue, visited)
             end
         end
     end
-    setthreadidentity(7)
 
-    pcall(falsifyIndexInstance)
-    return true
-end
+    local function neutralizeDetectorTable(detectorTable)
+        if typeof(detectorTable) ~= "table" or patchedTables[detectorTable] then
+            return false
+        end
+        patchedTables[detectorTable] = true
+        setTableReadonly(detectorTable, false)
 
-task.delay(1.5, function()
-    local ok = hiadonis()
-    if not ok then
-        task.delay(3, function()
-            local retry = hiadonis()
-            warn("[projectsion] Adonis bypass " .. (retry and "active (retry)." or "failed."))
-        end)
-    else
-        warn("[projectsion] Adonis bypass active.")
+        for key, value in pairs(detectorTable) do
+            if typeof(value) == "function" then
+                safeHook(value, newcclosure(function(...)
+                    return nil
+                end))
+            elseif typeof(value) == "table" then
+                setTableReadonly(value, false)
+                if rawget(value, 1) == "kick" or DETECTOR_KEYS[tostring(key)] then
+                    rawset(detectorTable, key, {
+                        tostring(key),
+                        newcclosure(function()
+                            return nil
+                        end),
+                    })
+                end
+            end
+        end
+
+        local existingTvk = rawget(detectorTable, "tvk")
+        if typeof(existingTvk) == "table" then
+            setTableReadonly(existingTvk, false)
+            rawset(detectorTable, "tvk", {
+                tostring(existingTvk[1] or "detector"),
+                newcclosure(function()
+                    return nil
+                end),
+            })
+        end
+
+        return true
     end
-end)
+
+    -- *`getgc(true)` traverses the Lua heap in O(N) over live objects and can stall on large heaps if called repeatedly.*
+    local function falsifyIndexInstance()
+        if not getgc then
+            logStatus("getgc unavailable; skipping detector table sweep.")
+            return 0
+        end
+
+        local neutralizedCount = 0
+        local okGc, gcSnapshot = pcall(getgc, true)
+        if not okGc or typeof(gcSnapshot) ~= "table" then
+            logStatus("getgc snapshot failed.")
+            return 0
+        end
+
+        for _, gcObject in ipairs(gcSnapshot) do
+            if typeof(gcObject) == "table" then
+                pcall(function()
+                    local matched = false
+                    for detectorName in pairs(DETECTOR_KEYS) do
+                        local entry = rawget(gcObject, detectorName)
+                        if entry ~= nil then
+                            matched = true
+                            if typeof(entry) == "function" then
+                                safeHook(entry, newcclosure(function(...)
+                                    return nil
+                                end))
+                            elseif typeof(entry) == "table" then
+                                neutralizeDetectorTable(entry)
+                            end
+                        end
+                    end
+
+                    local indexInstance = rawget(gcObject, "indexInstance")
+                    if typeof(indexInstance) == "table" and indexInstance[1] == "kick" then
+                        matched = true
+                        setTableReadonly(gcObject, false)
+                        rawset(gcObject, "tvk", {
+                            "kick",
+                            newcclosure(function()
+                                return nil
+                            end),
+                        })
+                    end
+
+                    if matched then
+                        neutralizedCount += 1
+                    end
+                end)
+            end
+        end
+
+        logStatus("Neutralized detector tables: " .. tostring(neutralizedCount))
+        return neutralizedCount
+    end
+
+    local function runCombinedBypass()
+        local detectedFn = nil
+        if filtergc then
+            local okFilter, foundDetected = pcall(filtergc, "function", {
+                Constants = { " - On Xbox", " - On mobile", "_" },
+                IgnoreExecutor = true,
+            }, true)
+            if okFilter and typeof(foundDetected) == "function" then
+                detectedFn = foundDetected
+            end
+        end
+
+        local detectedSource, detectedLine, detectedArgs, detectedName, detectedFunc = nil, nil, nil, nil, nil
+        if detectedFn then
+            detectedSource, detectedLine, detectedArgs, detectedName, detectedFunc = debug.info(detectedFn, "slanf")
+            warn("[projectsion] Detected located.")
+
+            local targetDebug = (typeof(REnv) == "table" and REnv.debug) or debug
+            if targetDebug and typeof(targetDebug.info) == "function" then
+                local existingDebugInfo = hookedFunctions[targetDebug.info]
+                safeHook(targetDebug.info, newcclosure(function(fn, fmt, ...)
+                    if fn == detectedFn and fmt == "slanf" then
+                        return detectedSource, detectedLine, detectedArgs, detectedName, detectedFunc
+                    end
+                    if existingDebugInfo then
+                        return existingDebugInfo(fn, fmt, ...)
+                    end
+                    return debug.info(fn, fmt, ...)
+                end))
+            end
+
+            safeHook(detectedFn, newcclosure(function(...)
+                return coroutine.yield(coroutine.running())
+            end))
+        else
+            warn("[projectsion] filtergc miss")
+        end
+
+        local killFn = nil
+        if filtergc then
+            local okKill, foundKill = pcall(filtergc, "function", {
+                Constants = { "Kill", "Variables", "Process" },
+                IgnoreExecutor = true,
+            }, true)
+            if okKill and typeof(foundKill) == "function" then
+                killFn = foundKill
+                warn("[projectsion] Kill located.")
+                safeHook(killFn, newcclosure(function(...) end))
+            end
+        end
+
+        local logFn = nil
+        if filtergc then
+            local okLog, foundLog = pcall(filtergc, "function", {
+                Constants = { "Log", "Logs", "LogMessage" },
+                IgnoreExecutor = true,
+            }, true)
+            if okLog and typeof(foundLog) == "function" then
+                logFn = foundLog
+                warn("[projectsion] Log located.")
+                safeHook(logFn, newcclosure(function(...) end))
+            end
+        end
+
+        if setthreadidentity and getgc then
+            pcall(setthreadidentity, 2)
+            local okGc, gcItems = pcall(getgc, true)
+            if okGc and typeof(gcItems) == "table" then
+                for _, gcItem in ipairs(gcItems) do
+                    if typeof(gcItem) == "table" then
+                        unfreezeTable(gcItem)
+
+                        local detectField = rawget(gcItem, "Detected")
+                        local killField = rawget(gcItem, "Kill")
+                        local logField = rawget(gcItem, "Log")
+
+                        if detectField ~= nil then
+                            pcall(rawset, gcItem, "Detected", function()
+                                return false
+                            end)
+                        end
+                        if typeof(detectField) == "function" and detectField ~= detectedFn then
+                            safeHook(detectField, function(action, info, noCrash)
+                                if action ~= "_" and DEBUG then
+                                    warn("Adonis flag bypassed: " .. tostring(action))
+                                end
+                                return true
+                            end)
+                        end
+                        if typeof(killField) == "function" and killField ~= killFn then
+                            safeHook(killField, function(info)
+                                if DEBUG then
+                                    warn("Adonis kick bypassed: " .. tostring(info))
+                                end
+                            end)
+                        end
+                        if typeof(logField) == "function" and logField ~= logFn then
+                            safeHook(logField, function(...) end)
+                        end
+                    end
+                end
+            end
+
+            local renv = getrenv and getrenv() or nil
+            local renvDebugInfo = (renv and renv.debug and renv.debug.info) or getinfo
+            if typeof(renvDebugInfo) == "function" then
+                local existingRenvDebugInfo = hookedFunctions[renvDebugInfo]
+                safeHook(renvDebugInfo, newcclosure(function(firstArg, ...)
+                    if firstArg == "Detected" then
+                        return coroutine.yield(coroutine.running())
+                    end
+                    if existingRenvDebugInfo then
+                        return existingRenvDebugInfo(firstArg, ...)
+                    end
+                    return debug.info(firstArg, ...)
+                end))
+            end
+
+            pcall(setthreadidentity, 7)
+        end
+
+        local neutralizedTables = falsifyIndexInstance()
+        return detectedFn ~= nil or neutralizedTables > 0
+    end
+
+    task.delay(1.5, function()
+        local initialOk = runCombinedBypass()
+        if not initialOk then
+            task.delay(3, function()
+                local retryOk = runCombinedBypass()
+                warn("[projectsion] Adonis bypass " .. (retryOk and "active (retry)." or "failed."))
+            end)
+        else
+            warn("[projectsion] Adonis bypass active.")
+        end
+    end)
+end
 
 pcall(function()
     local networkPause = game:GetService('CoreGui').RobloxGui:FindFirstChild('CoreScripts/NetworkPause')
