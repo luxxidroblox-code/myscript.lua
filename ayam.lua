@@ -1,742 +1,853 @@
-if not game:IsLoaded() then game.Loaded:Wait() end
+-- Lua | Projectsion DEJP | Roblox Client Script
+-- Rayfield Gen2 | Runtime: executor (Arceus X / Delta)
 
-local RS         = game:GetService("ReplicatedStorage")
-local Players    = game:GetService("Players")
-local VIM        = game:GetService("VirtualInputManager")
-local RunService = game:GetService("RunService")
-local StarterGui = game:GetService("StarterGui")
+local Rayfield = loadstring(game:HttpGet("https://sirius.menu/gen2"))()
 
-local remotes   = RS:WaitForChild("NetworkContainer", 30):WaitForChild("RemoteEvents", 30)
-local JobRemote = remotes:WaitForChild("Job", 30)
-local NpcDialog = remotes:WaitForChild("NpcDialog", 30)
-local lp        = Players.LocalPlayer
-local PlayerGui = lp:WaitForChild("PlayerGui")
+local Players           = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local Workspace         = game:GetService("Workspace")
+local TweenService      = game:GetService("TweenService")
+local RunService        = game:GetService("RunService")
+local CoreGui           = game:GetService("CoreGui")
 
-if not NpcDialog then
-    warn("[auto] RemoteEvents.NpcDialog tidak ada (bukan map Jakarta?) - script berhenti")
+-- ============================================================
+-- ANTI PAUSE & ANTI AFK
+-- ============================================================
+local pauseGui = CoreGui:FindFirstChild("RobloxNetworkPauseNotification")
+if pauseGui then pauseGui.Enabled = false end
+
+game:GetService("Players").LocalPlayer.Idled:Connect(function()
+    game:GetService("VirtualUser"):CaptureController()
+    game:GetService("VirtualUser"):ClickButton2(Vector2.new())
+end)
+
+local player    = Players.LocalPlayer
+local character = player.Character or player.CharacterAdded:Wait()
+local hrp       = character:WaitForChild("HumanoidRootPart")
+
+-- ============================================================
+-- COURIER JOB STATE
+-- ============================================================
+local autofarmstart   = false
+local selectedVehicle = "2019HijetTruckBoxCourier"
+local teleportTime    = 21
+
+local initialMoney      = 0
+local farmStartTime     = 0
+local countdownTime     = 0
+local lastEarned        = 0
+local currentHourlyRate = 0
+
+local vehiclelist = {
+    "2024ElfEV",
+    "2024ElfDiesel",
+    "2014AD150Courier",
+    "2014HiaceDX4WDCourier",
+    "2008HiaceDXCourier",
+    "2016ProboxCourier",
+    "2017HijetCargoCourier",
+    "2020EveryPACourier",
+    "2019HijetTruckBoxCourier",
+}
+
+local lokasijomok = {
+    ["TriggerJob"] = {
+        Position = Vector3.new(-482.514832, 8.28940201, -220.797409),
+        CFrame   = CFrame.new(-482.514832, 8.28940201, -220.797409, 0, 0, 1, 0, 1, -0, -1, 0, 0),
+    },
+    ["Spawner"] = {
+        Position = Vector3.new(-522.376709, 6.39453697, -158.395432),
+        CFrame   = CFrame.new(-522.376709, 6.39453697, -158.395432, 0.484826028, 0, 0.874610603, 0, 1, 0, -0.874610603, 0, 0.484826028),
+    },
+    ["Sakura Hills Apartment"] = {
+        Position = Vector3.new(-328.697723, 5.89059401, -698.436829),
+        CFrame   = CFrame.new(-328.697723, 5.89059401, -698.436829, -0.499959469, 0, -0.866048813, 0, 1, 0, 0.866048813, 0, -0.499959469),
+    },
+    ["Rafuuna's Warehouse"] = {
+        Position = Vector3.new(-1572.11963, 5.12375069, -87.1921387),
+        CFrame   = CFrame.new(-1572.11963, 5.12375069, -87.1921387, 0.996191859, -0, -0.0871884301, 0, 1, -0, 0.0871884301, 0, 0.996191859),
+    },
+    ["Kogane's Storage"] = {
+        Position = Vector3.new(363.579895, 5.12027216, 120.865082),
+        CFrame   = CFrame.new(363.579895, 5.12027216, 120.865082, -1, 0, 0, 0, 1, 0, 0, 0, -1),
+    },
+    ["Akebono Market"] = {
+        Position = Vector3.new(233.844345, 5.07027197, 453.023499),
+        CFrame   = CFrame.new(233.844345, 5.07027197, 453.023499, 0.939700544, -0, -0.341998369, 0, 1, -0, 0.341998369, 0, 0.939700544),
+    },
+    ["Densu Dealership"] = {
+        Position = Vector3.new(-8013.87109, 6.4607296, 598.06543),
+        CFrame   = CFrame.new(-8013.87109, 6.4607296, 598.06543, -0.996191859, 0, -0.0871884301, 0, 1, 0, 0.871884301, 0, -0.996191859),
+    },
+    ["Shizuka Terrace"] = {
+        Position = Vector3.new(-2897.11548, -40.1908607, 9563.4043),
+        CFrame   = CFrame.new(-2897.11548, -40.1908607, 9563.4043, 0.866007268, 0, 0.500031412, 0, 1, 0, -0.500031412, 0, 0.866007268),
+    },
+    ["Eizōya Select"] = {
+        Position = Vector3.new(990.303528, 5.11927795, -1307.03931),
+        CFrame   = CFrame.new(990.303528, 5.11927795, -1307.03931, -0.0523990393, 0, 0.998626292, 0, 1, 0, -0.998626292, 0, -0.0523990393),
+    },
+    ["Be Backwards Dealership"] = {
+        Position = Vector3.new(2022.57397, 5.05900002, -5128.46582),
+        CFrame   = CFrame.new(2025.32, 3.07, -5132.90) * CFrame.Angles(0.0000, -0.2547, -0.0000),
+    },
+    ["Courier Storage 2"] = {
+        Position = Vector3.new(4021.11841, 5.03000927, -7485.104),
+        CFrame   = CFrame.new(4021.11841, 5.03000927, -7485.104, 1, 0, 0, 0, 1, 0, 0, 0, 1),
+    },
+    ["Himawari Wellness Clinic"] = {
+        Position = Vector3.new(5029.77441, 5.17267847, -9796.75391),
+        CFrame   = CFrame.new(5029.77441, 5.17267847, -9796.75391, -0.939700961, 0, 0.341998369, 0, 1, 0, -0.341998369, 0, -0.939700961),
+    },
+    ["Fire Department"] = {
+        Position = Vector3.new(6091.86328, 5.17267847, -12092.9844),
+        CFrame   = CFrame.new(6091.86328, 5.17267847, -12092.9844, -0.342042685, 0, -0.939684391, 0, 1, 0, 0.939684391, 0, -0.342042685),
+    },
+    ["Tsukiichi Market"] = {
+        Position = Vector3.new(6038.05859, 5.17267847, -10316.4775),
+        CFrame   = CFrame.new(6038.05859, 5.17267847, -10316.4775, 0.548200727, 0, 0.836346805, 0, 1, 0, -0.836346805, 0, 0.548200727),
+    },
+}
+
+-- ============================================================
+-- COURIER HELPERS
+-- ============================================================
+local function getPlayerMoney()
+    local success, val = pcall(function()
+        local pd = player:FindFirstChild("PlayerData")
+        if pd then
+            local yen = pd:FindFirstChild("Yen")
+            if yen then return tonumber(yen.Value) or 0 end
+        end
+        return 0
+    end)
+    return (success and val) and val or 0
+end
+
+local currentState          = nil
+local lastestdetectedCframe = nil
+local lastestdetectedName   = nil
+
+local function findLocationByPosition(pos, tolerance)
+    tolerance = tolerance or 5
+    local closestName, closestData, closestDist = nil, nil, math.huge
+    for name, data in pairs(lokasijomok) do
+        local dist = (data.Position - pos).Magnitude
+        if dist < closestDist then
+            closestName, closestData, closestDist = name, data, dist
+        end
+    end
+    if closestData and closestDist <= tolerance then
+        return closestName, closestData, closestDist
+    end
+    return nil, nil, closestDist
+end
+
+local MoveArrow = ReplicatedStorage.General.MoveArrow
+MoveArrow.OnClientEvent:Connect(function(pos)
+    if currentState == nil then
+        if typeof(pos) == "Vector3" and hrp then
+            hrp.CFrame = CFrame.new(pos + Vector3.new(0, 5, 0))
+        end
+    elseif currentState == "Spawn" then
+        if typeof(pos) == "Vector3" then
+            local name, data = findLocationByPosition(pos)
+            if data then
+                lastestdetectedName   = name
+                lastestdetectedCframe = data.CFrame
+            else
+                lastestdetectedName   = nil
+                lastestdetectedCframe = CFrame.new(pos)
+            end
+        end
+    end
+end)
+
+local function teleportToJob()
+    local Event = ReplicatedStorage.Job.General.Remotes.Client.SetJob
+    Event:InvokeServer("CourierDriver")
+    local job    = workspace:FindFirstChild("Job")
+    local driver = job and job:FindFirstChild("CourierDriver")
+    local start  = driver and driver:FindFirstChild("Start")
+    if not start and hrp then
+        hrp.CFrame = CFrame.new(-482.514832, 8.28940201, -220.797409, 0, 0, 1, 0, 1, -0, -1, 0, 0)
+    end
+    task.wait(1)
+    currentState = "Spawn"
+    if workspace.Job.CourierDriver.Start.Start:FindFirstChild("ProximityPrompt") then
+        fireproximityprompt(workspace.Job.CourierDriver.Start.Start.ProximityPrompt)
+    end
+    task.wait(2)
+    if hrp then
+        hrp.CFrame = CFrame.new(workspace.Job.CourierDriver.CarSpawns.Prompt1.Position)
+    end
+    task.wait(1)
+    if workspace.Job.CourierDriver.CarSpawns.Prompt1:FindFirstChild("ProximityPrompt") then
+        fireproximityprompt(workspace.Job.CourierDriver.CarSpawns.Prompt1.ProximityPrompt)
+    end
+end
+
+local function getVehicle(name)
+    local vehicles = Workspace:FindFirstChild("PlayerCars")
+    if not vehicles then return nil end
+    for _, v in ipairs(vehicles:GetChildren()) do
+        if v:IsA("Model") and v.Name == name .. "sCar" then
+            local seat = v:FindFirstChild("DriveSeat", true)
+            if seat then
+                v.PrimaryPart = seat
+                return v
+            end
+        end
+    end
     return nil
 end
 
-local TAKE      = { ["Tanya Pesanan"] = true, ["Ask for order"] = true }
-local FAST_WALK = 60
-local SETTLE    = 0.45
+local function main()
+    local v173
 
-local B = {
-    running = false, cup = nil, cupN = 0, lastOrder = nil, newOrderAt = nil,
-    served = 0, log = {}, takeAt = {},
-    seenAt = setmetatable({}, { __mode = "k" }),
+    local function spawnSelectedVehicle()
+        local vehicleName  = selectedVehicle
+        local vehicleFrame = player.PlayerGui.JobGui.Canvas.JobInterfaces.CarSpawner.AvailableCars:FindFirstChild(vehicleName)
+
+        if vehicleFrame then
+            local lockedFrame = vehicleFrame:FindFirstChild("Locked")
+            if lockedFrame and lockedFrame:IsA("GuiObject") and not lockedFrame.Visible then
+                ReplicatedStorage.Job.General.Remotes.Client.SpawnCar:FireServer(vehicleName)
+                local s = tick()
+                while tick() - s < 5 do
+                    local pc = Workspace.PlayerCars:FindFirstChild(player.Name .. "sCar")
+                    if pc then return pc end
+                    task.wait(0.1)
+                end
+                return nil
+            end
+        end
+
+        for _, name in ipairs(vehiclelist) do
+            local frame = player.PlayerGui.JobGui.Canvas.JobInterfaces.CarSpawner.AvailableCars:FindFirstChild(name)
+            if frame then
+                local locked = frame:FindFirstChild("Locked")
+                if locked and locked:IsA("GuiObject") and not locked.Visible then
+                    ReplicatedStorage.Job.General.Remotes.Client.SpawnCar:FireServer(name)
+                    local s = tick()
+                    while tick() - s < 5 do
+                        local pc = Workspace.PlayerCars:FindFirstChild(player.Name .. "sCar")
+                        if pc then return pc end
+                        task.wait(0.1)
+                    end
+                    return nil
+                end
+            end
+        end
+        return nil
+    end
+
+    local function spawnVehiclerer()
+        local start = tick()
+        v173 = nil
+        repeat
+            v173 = workspace:WaitForChild("PlayerCars"):FindFirstChild(player.Name .. "sCar")
+            task.wait()
+        until v173 or tick() - start > 10 or not autofarmstart
+        if not v173 or not autofarmstart then return false end
+
+        local humanoid = player.Character and player.Character:FindFirstChildOfClass("Humanoid")
+        if not humanoid then return false end
+        task.wait(1)
+
+        local promptdriveseat = v173:WaitForChild("DriveSeat"):FindFirstChild("DrivePrompt")
+        if not promptdriveseat then return false end
+        promptdriveseat.Enabled = true
+        fireproximityprompt(promptdriveseat)
+        task.wait(3)
+
+        local timeout = 0
+        repeat
+            task.wait(0.1)
+            timeout  = timeout + 0.1
+            humanoid = player.Character and player.Character:FindFirstChildOfClass("Humanoid")
+        until (humanoid and humanoid.SeatPart) or timeout >= 10 or not autofarmstart
+
+        if not humanoid or not humanoid.SeatPart then return false end
+        return true
+    end
+
+    local function newFarming()
+        local humanoid = player.Character and player.Character:FindFirstChildOfClass("Humanoid")
+        if not humanoid or not humanoid.SeatPart then return end
+
+        getVehicle(player.Name)
+
+        local _Parent2 = humanoid.SeatPart.Parent
+        if not _Parent2 then return end
+
+        _Parent2.PrimaryPart = humanoid.SeatPart
+        local _PrimaryPart   = _Parent2.PrimaryPart
+        if not _PrimaryPart then return end
+
+        local function resetVelocity()
+            for _, part in ipairs(_Parent2:GetDescendants()) do
+                if part:IsA("BasePart") then
+                    part.AssemblyLinearVelocity  = Vector3.zero
+                    part.AssemblyAngularVelocity = Vector3.zero
+                end
+            end
+        end
+
+        local function v191(p186, p187)
+            local v188    = TweenInfo.new(p187, Enum.EasingStyle.Linear, Enum.EasingDirection.InOut, 0, false, 0)
+            local cfValue = Instance.new("CFrameValue")
+            cfValue.Value = _Parent2:GetPrimaryPartCFrame()
+
+            cfValue.Changed:Connect(function()
+                _Parent2:PivotTo(cfValue.Value)
+                resetVelocity()
+            end)
+
+            local v190 = TweenService:Create(cfValue, v188, { Value = p186 })
+            v190:Play()
+
+            if p187 > 0 then
+                countdownTime = p187
+                task.spawn(function()
+                    while countdownTime > 0 and autofarmstart do
+                        task.wait(1)
+                        countdownTime = math.max(0, countdownTime - 1)
+                    end
+                end)
+            end
+
+            v190.Completed:Wait()
+            cfValue:Destroy()
+            resetVelocity()
+        end
+
+        local lastWaypointCFrame = nil
+
+        while autofarmstart do
+            humanoid = player.Character and player.Character:FindFirstChildOfClass("Humanoid")
+            if not humanoid or not humanoid.SeatPart then break end
+
+            _Parent2             = humanoid.SeatPart.Parent
+            if not _Parent2 then break end
+            _Parent2.PrimaryPart = humanoid.SeatPart
+            _PrimaryPart         = _Parent2.PrimaryPart
+
+            local waypoint = workspace:FindFirstChild("General") and workspace.General:FindFirstChild("Waypoint")
+            if not waypoint then
+                task.wait(0.5)
+            else
+                local rawCFrame      = waypoint.CFrame
+                local beBackwardsPos = Vector3.new(2022.57397, 5.05900002, -5128.46582)
+                local isBeBackwards  = (rawCFrame.Position - beBackwardsPos).Magnitude < 100
+
+                local baseCFrame
+                if isBeBackwards then
+                    baseCFrame = CFrame.new(2025.32, 3.07, -5132.90) * CFrame.Angles(0.0000, -0.2547, -0.0000)
+                else
+                    local _, ry, _ = rawCFrame:ToOrientation()
+                    baseCFrame     = CFrame.new(rawCFrame.Position) * CFrame.Angles(0, ry, 0)
+                end
+
+                local isElfOrTruck = string.find(selectedVehicle:lower(), "elf")
+                                  or string.find(selectedVehicle:lower(), "truck")
+                                  or string.find(_Parent2.Name:lower(), "elf")
+                                  or string.find(_Parent2.Name:lower(), "truck")
+
+                local forwardOffset = isElfOrTruck and 5.5 or 2.0
+
+                local waypointCFrame
+                if isBeBackwards then
+                    waypointCFrame = baseCFrame
+                else
+                    waypointCFrame = baseCFrame + (baseCFrame.LookVector * forwardOffset) - Vector3.new(0, 1.2, 0)
+                end
+
+                if lastWaypointCFrame ~= nil and waypointCFrame == lastWaypointCFrame then
+                    task.wait(0.5)
+                else
+                    workspace.Gravity = 0
+                    resetVelocity()
+                    v191(_PrimaryPart.CFrame + Vector3.new(0, 1000, 0), 0)
+                    v191(waypointCFrame + Vector3.new(0, 1000, 0), 0)
+                    v191(waypointCFrame, teleportTime)
+                    workspace.Gravity = 196.2
+                    resetVelocity()
+                    task.wait(1.2)
+                    lastWaypointCFrame = waypointCFrame
+                end
+            end
+        end
+
+        workspace.Gravity = 196.2
+        resetVelocity()
+        task.wait(0.5)
+    end
+
+    teleportToJob()
+    task.wait(1)
+    if not autofarmstart then return end
+
+    local vehicle = spawnSelectedVehicle()
+    if not vehicle then return end
+
+    local vehicleSpawn = spawnVehiclerer()
+    if vehicleSpawn and autofarmstart then
+        newFarming()
+    end
+end
+
+-- ============================================================
+-- AUTO RACE STATE
+-- ============================================================
+local raceRunning = false
+local raceTpTime  = 12
+
+local raceCheckpoints = {
+    CFrame.new(306.730, 150.496, 2481.263, 0.937, 0.005, -0.350, -0.002, 1.000, 0.009, 0.350, -0.008, 0.937),
+    CFrame.new(326.823, 147.392, 2262.260, 0.966, -0.010, -0.257, -0.024, 0.992, -0.126, 0.256, 0.128, 0.958),
+    CFrame.new(627.335, 102.014, 1744.822, 0.557, -0.225, -0.799, 0.055, 0.970, -0.235, 0.829, 0.087, 0.553),
+    CFrame.new(563.848, 73.359, 1043.875, 0.624, 0.132, 0.771, -0.006, 0.986, -0.164, -0.782, 0.098, 0.616),
+    CFrame.new(203.609, 61.644, 508.836, 0.058, 0.219, 0.974, -0.012, 0.976, -0.219, -0.998, 0.001, 0.060),
+    CFrame.new(-53.878, 31.175, 115.163, 0.999, 0.019, 0.045, -0.009, 0.974, -0.227, -0.048, 0.226, 0.973),
+    CFrame.new(-926.268, 25.998, 6.413, 0.043, 0.193, 0.980, 0.006, 0.981, -0.193, -0.999, 0.014, 0.041),
+    CFrame.new(-1459.487, 2.760, 669.708, 0.991, 0.031, 0.129, -0.001, 0.974, -0.226, -0.133, 0.223, 0.966) * CFrame.new(0, 0, 5),
+    CFrame.new(-1839.563, 12.334, 43.834, 0.735, 0.148, 0.662, -0.000, 0.976, -0.218, -0.678, 0.160, 0.717) * CFrame.new(0, 0, 5),
+    CFrame.new(-2625.543, 12.284, -759.915, -0.041, 0.228, 0.973, 0.000, 0.974, -0.228, -0.999, -0.009, -0.040),
+    CFrame.new(-3326.966, -9.079, -941.116, 0.329, 0.212, 0.920, -0.000, 0.974, -0.225, -0.944, 0.074, 0.321),
+    CFrame.new(-3614.975, -29.626, -1396.650, 0.904, 0.099, 0.416, -0.000, 0.973, -0.232, -0.427, 0.210, 0.879),
+    CFrame.new(-4154.276, -26.309, -1671.829, 0.302, 0.219, 0.928, 0.005, 0.973, -0.231, -0.953, 0.074, 0.293),
+    CFrame.new(-4722.355, -65.885, -1519.478, -0.735, 0.028, 0.677, 0.008, 0.999, -0.033, -0.678, -0.018, -0.735),
+    CFrame.new(-5130.196, -74.003, -891.922, -0.761, 0.152, 0.630, 0.007, 0.974, -0.227, -0.648, -0.169, -0.743),
+    CFrame.new(-5263.064, -73.693, -443.458, -1.000, 0.004, -0.016, 0.008, 0.974, -0.224, 0.015, -0.225, -0.974),
+    CFrame.new(-5835.653, -115.926, 132.166, -0.344, 0.164, 0.924, 0.066, 0.986, -0.151, -0.937, 0.009, -0.350),
+    CFrame.new(-6094.300, -165.720, 383.025, -0.841, 0.032, 0.540, -0.010, 0.997, -0.074, -0.541, -0.068, -0.839),
+    CFrame.new(-6328.751, -211.052, 673.646, -0.902, 0.061, 0.427, 0.000, 0.990, -0.141, -0.432, -0.127, -0.893),
+    CFrame.new(-6587.236, -227.868, 941.343, -0.661, 0.166, 0.732, -0.000, 0.975, -0.221, -0.751, -0.146, -0.644),
+    CFrame.new(-6854.230, -227.864, 1107.610, -0.607, 0.177, 0.775, 0.000, 0.975, -0.222, -0.795, -0.135, -0.592),
+    CFrame.new(-7109.637, -227.903, 1282.685, -0.634, 0.173, 0.754, -0.000, 0.975, -0.224, -0.774, -0.142, -0.618),
+    CFrame.new(-7262.330, -227.894, 1405.334, -0.611, 0.179, 0.771, 0.000, 0.974, -0.227, -0.791, -0.138, -0.595),
+    CFrame.new(-7624.308, -227.886, 1632.237, -0.471, 0.199, 0.859, 0.001, 0.974, -0.225, -0.882, -0.106, -0.459),
+    CFrame.new(-8153.211, -227.887, 1846.007, -0.335, 0.213, 0.918, 0.001, 0.974, -0.225, -0.942, -0.075, -0.327),
+    CFrame.new(-9049.890, -227.825, 2334.867, -0.511, 0.170, 0.843, -0.000, 0.980, -0.198, -0.860, -0.101, -0.501),
 }
 
-local oldB = _G.__baristaAuto
-if oldB and type(oldB) == "table" and oldB.stop then
-    pcall(function() oldB.stop() end)
-end
-_G.__baristaAuto = B
-
-local pending = {}
-local Barista  = nil
-
-local _totalEarned   = 0
-local _activeSeconds = 0
-local _farmTickStart = nil
-local _wallStart     = os.time()
-local _lastNotifText = ""
-
-local statTimer, statRPH, statTotal, statBalance = nil, nil, nil, nil
-
-local function formatRP(v)
-    local s         = string.format("%.0f", v)
-    local formatted = s:reverse():gsub("(%d%d%d)", "%1."):reverse():gsub("^%.", "")
-    return "RP. " .. formatted
+local function getRaceVehicle()
+    local char2 = player.Character
+    if not char2 then return nil end
+    local hum = char2:FindFirstChildOfClass("Humanoid")
+    if hum and hum.SeatPart then
+        return hum.SeatPart.Parent
+    end
+    return nil
 end
 
-local function formatTime(secs)
-    local h = math.floor(secs / 3600)
-    local m = math.floor((secs % 3600) / 60)
-    local s = math.floor(secs % 60)
-    return string.format("%02d:%02d:%02d", h, m, s)
-end
-
-local function getActiveSeconds()
-    if _farmTickStart then return _activeSeconds + (tick() - _farmTickStart) end
-    return _activeSeconds
-end
-
-local function computeRPH()
-    local secs = getActiveSeconds()
-    if secs < 60 then return "—" end
-    return formatRP((_totalEarned / secs) * 3600) .. "/h"
-end
-
-local function syncFarmTimer()
-    if B.running and not _farmTickStart then
-        _farmTickStart = tick()
-    elseif not B.running and _farmTickStart then
-        _activeSeconds = _activeSeconds + (tick() - _farmTickStart)
-        _farmTickStart = nil
+local function raceResetVelocity(model)
+    for _, part in ipairs(model:GetDescendants()) do
+        if part:IsA("BasePart") then
+            part.AssemblyLinearVelocity  = Vector3.zero
+            part.AssemblyAngularVelocity = Vector3.zero
+        end
     end
 end
 
-local function pushStats()
-    pcall(function() statTotal:SetDesc(formatRP(_totalEarned)) end)
-    pcall(function() statRPH:SetDesc(computeRPH()) end)
-end
+local function raceTweenTo(model, targetCFrame, duration)
+    local char2 = player.Character
+    if not char2 then return end
+    local hum = char2:FindFirstChildOfClass("Humanoid")
+    if not hum or not hum.SeatPart then return end
+    model.PrimaryPart = hum.SeatPart
 
-task.spawn(function()
-    local ok, NOTIF = pcall(function()
-        return lp:WaitForChild("PlayerGui", 30)
-            :WaitForChild("MainUI", 30)
-            :WaitForChild("Frame4", 30)
-            :WaitForChild("NOTIF", 30)
-    end)
-    if not ok or not NOTIF then return end
-    NOTIF:GetPropertyChangedSignal("Text"):Connect(function()
-        local text = NOTIF.Text
-        if text == "" or text == _lastNotifText then return end
-        _lastNotifText = text
-        if text:find("NC_SHIFT_LIMIT")
-            or text:lower():find("shift limit")
-            or text:lower():find("shift kurir") then return end
-        local digits = text:gsub("[^%d]", "")
-        if digits ~= "" then
-            local amount = tonumber(digits) or 0
-            if amount > 0 and B.running then
-                _totalEarned = _totalEarned + amount
-                pushStats()
+    local snapshot = {}
+    for _, part in ipairs(model:GetDescendants()) do
+        if part:IsA("BasePart") then
+            snapshot[part]  = part.CanCollide
+            part.CanCollide = false
+        end
+    end
+
+    local noclipConn = RunService.Stepped:Connect(function()
+        for _, part in ipairs(model:GetDescendants()) do
+            if part:IsA("BasePart") then
+                part.CanCollide = false
             end
         end
     end)
-end)
 
-local function log(fmt, ...)
-    local s = select("#", ...) > 0 and string.format(fmt, ...) or fmt
-    B.log[#B.log + 1] = s
-    if #B.log > 80 then table.remove(B.log, 1) end
-    print("[auto] " .. s)
-end
+    local cfValue = Instance.new("CFrameValue")
+    cfValue.Value = model:GetPrimaryPartCFrame()
 
-local function character()
-    local c = lp.Character or lp.CharacterAdded:Wait()
-    return c, c:FindFirstChild("HumanoidRootPart")
-end
-
-local function controls(enable)
-    pcall(function()
-        local cs = require(lp.PlayerScripts:WaitForChild("PlayerModule")):GetControls()
-        if enable then cs:Enable() else cs:Disable() end
-    end)
-end
-
-local function hideBrewUI()
-    for _, nm in ipairs({ "BrewMinigame", "BrewHoldArea" }) do
-        local job = PlayerGui:FindFirstChild("Job")
-        local f   = job and job:FindFirstChild(nm)
-        if f then f.Visible = false end
-    end
-end
-
-local function hidePicker()
-    local job    = PlayerGui:FindFirstChild("Job")
-    local picker = job and job:FindFirstChild("ChoicePicker")
-    if picker and picker.Visible then picker.Visible = false end
-end
-
-local function setupUi()
-    if _G.__axiumBaristaUi then return end
-    _G.__axiumBaristaUi = true
-
-    local function muteSounds(root)
-        local job    = root:FindFirstChild("Job")
-        local bar    = job and job:FindFirstChild("Barista")
-        local sounds = bar and bar:FindFirstChild("Sounds")
-        if not sounds then return end
-        for _, s in ipairs(sounds:GetChildren()) do
-            if s:IsA("Sound") then
-                if s.Volume ~= 0 then s.Volume = 0 end
-                if s.IsPlaying then pcall(function() s:Stop() end) end
-            end
-        end
-    end
-
-    RunService.Heartbeat:Connect(hidePicker)
-
-    task.spawn(function()
-        while true do
-            muteSounds(PlayerGui)
-            muteSounds(StarterGui)
-            task.wait(0.5)
-        end
+    cfValue.Changed:Connect(function()
+        model:PivotTo(cfValue.Value)
+        raceResetVelocity(model)
     end)
 
-    log("ChoicePicker dimatikan, sound Barista di-mute")
-end
+    workspace.Gravity = 0
+    raceResetVelocity(model)
 
-local function advanceDialog(maxPresses)
-    if lp:GetAttribute("NpcDialogOpen") == nil then return true end
-    for _ = 1, (maxPresses or 14) do
-        if lp:GetAttribute("NpcDialogOpen") == nil then return true end
-        pcall(function()
-            VIM:SendKeyEvent(true,  Enum.KeyCode.Space, false, game)
-            task.wait(0.06)
-            VIM:SendKeyEvent(false, Enum.KeyCode.Space, false, game)
-        end)
-        task.wait(0.3)
-    end
-    return lp:GetAttribute("NpcDialogOpen") == nil
-end
+    local tweenInfo = TweenInfo.new(duration, Enum.EasingStyle.Linear, Enum.EasingDirection.InOut)
+    local tween     = TweenService:Create(cfValue, tweenInfo, { Value = targetCFrame })
+    tween:Play()
+    tween.Completed:Wait()
+    cfValue:Destroy()
 
-local function stationPart(name)
-    local st = workspace:FindFirstChild("Barista")
-    st = st and st:FindFirstChild("Stations")
-    local s = st and st:FindFirstChild(name)
-    if not s then return nil end
-    if s:IsA("BasePart") then return s end
-    return s.PrimaryPart or s:FindFirstChildWhichIsA("BasePart", true)
-end
+    workspace.Gravity = 196.2
+    raceResetVelocity(model)
 
-local function pivotTo(pos)
-    local c, root = character()
-    if not root then return false end
-    c:PivotTo(CFrame.new(pos + Vector3.new(0, 3, 2)))
-    pcall(function() root.AssemblyLinearVelocity = Vector3.zero end)
-    task.wait(SETTLE)
-    return true
-end
-
-local WALK_TIMEOUT = 12
-local WALK_ARRIVE  = 5
-
-local function walkTo(pos)
-    local c, root = character()
-    if not root then return false end
-    if (root.Position - pos).Magnitude <= WALK_ARRIVE then return true end
-
-    local hum = c:FindFirstChildWhichIsA("Humanoid")
-    if not hum then return false end
-
-    hum:MoveTo(pos)
-
-    local arrived  = false
-    local deadline = tick() + WALK_TIMEOUT
-    local conn     = hum.MoveToFinished:Connect(function(reached)
-        arrived = reached
-    end)
-
-    local lastReissue = tick()
-    while not arrived and tick() < deadline do
-        if (root.Position - pos).Magnitude <= WALK_ARRIVE then
-            arrived = true
-            break
-        end
-        if tick() - lastReissue >= 4 then
-            hum:MoveTo(pos)
-            lastReissue = tick()
-        end
-        task.wait(0.1)
-    end
-
-    conn:Disconnect()
-    if arrived then task.wait(SETTLE) end
-    return arrived
-end
-
-local function onShift()
-    return workspace:FindFirstChild("BaristaCustomers") ~= nil
-end
-
-local function hookBarista(remote)
-    if not remote or remote == Barista then return end
-    Barista = remote
-    remote.OnClientEvent:Connect(function(action, a1, a2, a3)
-        if action == "CupState" then
-            B.cup  = a1
-            B.cupN = B.cupN + 1
-        elseif action == "NewOrder" then
-            B.newOrderAt = os.clock()
-            log("ev NewOrder (tunggu ~4s sampai server anggap customer di kasir)")
-        elseif action == "OrderTaken" then
-            B.lastOrder  = { id = a1, menu = a2, flavour = a3 }
-            B.newOrderAt = nil
-            log("ev OrderTaken id=%s menu=%s flavour=%s", tostring(a1), tostring(a2), tostring(a3))
-        elseif action == "BrewStart" then
-            pending.brew = { duration = a1, t = os.clock() }
-        elseif action == "PickPrompt" then
-            pending.pick = { kind = a1, options = a2, t = os.clock() }
-        end
-    end)
-end
-
-local function ensureBarista(timeout)
-    local cur = remotes:FindFirstChild("Barista")
-    if not cur and timeout then
-        cur = remotes:WaitForChild("Barista", timeout)
-    end
-    if cur and cur ~= Barista then hookBarista(cur) end
-    return cur
-end
-
-local function barista(action, ...)
-    local r = remotes:FindFirstChild("Barista") or ensureBarista(5)
-    if not r then return false end
-    r:FireServer(action, ...)
-    return true
-end
-
-local function waitFor(fn, timeout)
-    local t0 = os.clock()
-    while os.clock() - t0 < (timeout or 5) do
-        if fn() then return true end
-        task.wait(0.1)
-    end
-    return false
-end
-
-local function counter()
-    local folder = workspace:FindFirstChild("BaristaCustomers")
-    if not folder then return nil end
-    for _, m in ipairs(folder:GetChildren()) do
-        local hrp = m:FindFirstChild("HumanoidRootPart")
-        local p   = hrp and hrp:FindFirstChild("BaristaServePrompt")
-        if p then
-            local id = tonumber(string.match(p.ObjectText or "", "#(%d+)"))
-            if id then
-                local _, root = character()
-                B.seenAt[m]  = B.seenAt[m] or os.clock()
-                return {
-                    id      = id,
-                    model   = m.Name,
-                    action  = p.ActionText,
-                    enabled = p.Enabled,
-                    seenAt  = B.seenAt[m],
-                    pos     = hrp and hrp.Position,
-                    dist    = (root and hrp) and (root.Position - hrp.Position).Magnitude or -1,
-                }
-            end
+    noclipConn:Disconnect()
+    for _, part in ipairs(model:GetDescendants()) do
+        if part:IsA("BasePart") and snapshot[part] ~= nil then
+            part.CanCollide = snapshot[part]
         end
     end
 end
 
-local function doStation(name)
-    local part = stationPart(name)
-    if not part then return nil, "station " .. tostring(name) .. " tidak ada" end
-    if not walkTo(part.Position) then return nil, "gagal mendekat ke " .. tostring(name) end
-    pending.pick, pending.brew = nil, nil
-    local before = B.cupN
-    barista("Station", name)
-    local ok = waitFor(function() return pending.pick ~= nil or pending.brew ~= nil or B.cupN > before end, 3)
-    return ok
+local function raceInstantTo(model, targetCFrame)
+    local char2 = player.Character
+    if not char2 then return end
+    local hum = char2:FindFirstChildOfClass("Humanoid")
+    if not hum or not hum.SeatPart then return end
+    model.PrimaryPart = hum.SeatPart
+    workspace.Gravity = 0
+    model:PivotTo(targetCFrame)
+    raceResetVelocity(model)
+    workspace.Gravity = 196.2
 end
 
-local function pickFlavour(flavour)
-    local p = pending.pick
-    pending.pick = nil
-    if not p or p.kind ~= "Flavour" then return nil, "tidak ada PickPrompt Flavour" end
-    local choice, valid = flavour, false
-    for _, o in ipairs(p.options or {}) do if o == choice then valid = true end end
-    if not valid then
-        barista("Pick", "Flavour", nil)
-        return nil, { err = "flavour tidak valid", options = p.options }
-    end
-    barista("Pick", "Flavour", choice)
-    log("flavour %s", choice)
-    return true
-end
+-- doc 2 runRaceLoop: remote listen + task.wait(12), raceTweenTo doc 1
+local function runRaceLoop()
+    local ShowRaceTrack = ReplicatedStorage.Race.Remotes.ShowRaceTrack
 
-local function doBrew()
-    local b = pending.brew
-    pending.brew = nil
-    if b then
-        local dur    = tonumber(b.duration) or 0
-        local target = (b.t or os.clock()) + dur + 0.3
-        local now    = os.clock()
-        if target > now then task.wait(target - now) end
-    end
-    hideBrewUI()
-    controls(true)
-    barista("BrewResult", 1)
-    task.wait(0.3)
-    log("BrewResult(1)")
-    return true
-end
+    while raceRunning do
+        local char2   = player.Character or player.CharacterAdded:Wait()
+        local vehicle = getRaceVehicle()
 
-local function serve()
-    local c = counter()
-    if not c then return nil, "tidak ada pelanggan untuk serve" end
-    if c.pos and (c.dist < 0 or c.dist > 8) then
-        if not walkTo(c.pos) then return nil, "gagal mendekat ke pelanggan" end
-    end
-    barista("Serve", c.id)
-    log("Serve(%d)", c.id)
-    B.served = B.served + 1
-    return true
-end
-
-local function speedUpCustomers()
-    local folder = workspace:FindFirstChild("BaristaCustomers")
-    if not folder then return end
-    for _, m in ipairs(folder:GetChildren()) do
-        local h = m:FindFirstChildWhichIsA("Humanoid")
-        if h and h.WalkSpeed < FAST_WALK then h.WalkSpeed = FAST_WALK end
-    end
-end
-
-local WAIT_CF      = CFrame.new(-2.068, 23.345, 8425.705, 0.638, 0, -0.770, 0, 1, 0, 0.770, 0, 0.638)
-local WAIT_TRIES   = 3
-local COUNTER_WAIT = 90
-
-local function customerAtCounter()
-    local c = counter()
-    if not c or not TAKE[c.action] then return false end
-    local arrived = B.newOrderAt or c.seenAt
-    return arrived ~= nil and (os.clock() - arrived) >= 3.8
-end
-
-local function goToWaitSpot()
-    ensureBarista(20)
-
-    local reached = false
-    for i = 1, WAIT_TRIES do
-        if walkTo(WAIT_CF.Position) then
-            reached = true
-            break
-        end
-        log("waypoint belum sampai (%d/%d)", i, WAIT_TRIES)
-    end
-
-    if reached then
-        local c, root = character()
-        if root then c:PivotTo(CFrame.new(root.Position) * WAIT_CF.Rotation) end
-        log("sampai di waypoint")
-    end
-
-    local ready = waitFor(function()
-        return not B.running or customerAtCounter()
-    end, COUNTER_WAIT)
-    log(ready and "pelanggan di kasir" or "timeout nunggu kasir")
-end
-
-function B.startJob()
-    if onShift() then return true end
-    local bar    = workspace:FindFirstChild("Barista")
-    if not bar then bar = workspace:WaitForChild("Barista", 15) end
-    local mgr    = bar and bar:FindFirstChild("NPC_BARISTA_MANAGER")
-    local prompt = mgr and mgr:FindFirstChild("DialogPrompt", true)
-    if not prompt then return nil, "prompt manager tidak ada" end
-
-    local _, root = character()
-    local hrp     = mgr:FindFirstChild("HumanoidRootPart") or mgr:FindFirstChildWhichIsA("BasePart", true)
-    if root and hrp and (root.Position - hrp.Position).Magnitude > 10 then
-        pivotTo(hrp.Position)
-    end
-
-    local opened = false
-    local c = NpcDialog.OnClientEvent:Connect(function(a) if a == "Start" then opened = true end end)
-    pcall(function() prompt:InputHoldBegin() end)
-    task.wait(0.2)
-    pcall(function() prompt:InputHoldEnd() end)
-    waitFor(function() return opened end, 5)
-    c:Disconnect()
-    if not opened then return nil, "dialog tidak terbuka" end
-
-    advanceDialog(12)
-    if not waitFor(onShift, 5) then return nil, "job tidak aktif" end
-    B.cup, B.lastOrder, pending.pick, pending.brew = nil, nil, nil, nil
-    log("job aktif")
-    goToWaitSpot()
-    return true
-end
-
-function B.restartShift()
-    log("state tidak sinkron - restart shift")
-    pcall(function() JobRemote:FireServer("Unemployee") end)
-    task.wait(2.5)
-    B.cup, B.lastOrder = nil, nil
-    pending.pick, pending.brew = nil, nil
-    return B.startJob()
-end
-
-function B.takeOrder()
-    local c = counter()
-    if not c then return nil, "belum ada pelanggan" end
-    if not TAKE[c.action] then return nil, ("aksi: %s"):format(c.action) end
-    local arrived = B.newOrderAt or c.seenAt
-    if arrived and (os.clock() - arrived) < 3.8 then
-        return nil, "belum sampai kasir (server)"
-    end
-    local last = B.takeAt[c.id]
-    if last and (os.clock() - last) < 1.2 then return nil, "cooldown" end
-    B.takeAt[c.id] = os.clock()
-    if c.pos and (c.dist < 0 or c.dist > 8) then walkTo(c.pos) end
-    barista("TakeOrder", c.id)
-    log("TakeOrder(%d)", c.id)
-    return c.id
-end
-
-function B.takeCup(menu)
-    if B.cup and not B.cup.ruined then return nil, "sudah pegang gelas" end
-    local part = stationPart("CupRack")
-    if part and not walkTo(part.Position) then return nil, "gagal mendekat ke CupRack" end
-    pending.pick = nil
-    barista("Station", "CupRack")
-    if not waitFor(function() return pending.pick ~= nil end, 4) then return nil, "PickPrompt tidak datang" end
-    local pick = pending.pick
-    if pick.kind ~= "Menu" or type(pick.options) ~= "table" then
-        barista("Pick", pick.kind, nil)
-        return nil, "PickPrompt menu kosong"
-    end
-    local choice, valid = menu, false
-    for _, o in ipairs(pick.options) do if o == choice then valid = true end end
-    if not valid then
-        barista("Pick", "Menu", nil)
-        return nil, { err = "menu tidak valid", options = pick.options }
-    end
-    barista("Pick", "Menu", choice)
-    local ok = waitFor(function() return B.cup and B.cup.menuId == choice end, 4)
-    if not ok then return nil, "CupState tidak datang" end
-    log("gelas %s", choice)
-    return B.cup
-end
-
-function B.status()
-    local bar  = PlayerGui:FindFirstChild("Job")
-    bar        = bar and bar:FindFirstChild("Barista")
-    local hint = bar and bar:FindFirstChild("Hint")
-    return {
-        onShift   = onShift(),
-        cup       = B.cup,
-        lastOrder = B.lastOrder,
-        hint      = hint and hint.Text or nil,
-        counter   = counter(),
-        served    = B.served,
-        running   = B.running,
-    }
-end
-
-function B.run()
-    if B.running then return end
-    B.running = true
-    syncFarmTimer()
-    task.spawn(function()
-        if lp:GetAttribute("NpcDialogOpen") ~= nil then advanceDialog(8) end
-
-        while B.running do
-            if onShift() then
-                ensureBarista(5)
-                speedUpCustomers()
-            end
-
-            if not onShift() then
-                local ok = B.startJob()
-                if ok then
-                    ensureBarista(20)
-                    log("remote Barista siap")
-                end
-
-            elseif not B.cup then
-                advanceDialog(10)
-                local c = counter()
-                if c and not TAKE[c.action] and c.enabled then
-                    local _, err = serve()
-                    if not err then
-                        task.wait(0.8)
-                        advanceDialog(8)
-                        B.cup, B.lastOrder = nil, nil
-                    end
-                elseif c and not TAKE[c.action] and not c.enabled and not B.lastOrder then
-                    log("desync: action=%s enabled=%s last=%s", tostring(c.action), tostring(c.enabled), tostring(B.lastOrder ~= nil))
-                    B.restartShift()
-                elseif not B.lastOrder then
-                    B.takeOrder()
-                else
-                    local _, err = B.takeCup(B.lastOrder.menu)
-                    if err then
-                        if type(err) == "table" then log("cup: %s", tostring(err.err)) end
-                    end
-                end
-
-            elseif B.cup.ruined then
-                local trashPart = stationPart("Trash")
-                if trashPart then
-                    walkTo(trashPart.Position)
-                end
-                barista("Station", "Trash")
-                task.wait(1)
-                B.cup = nil
-                log("gelas dibuang")
-
-            elseif B.cup.nextStep == nil then
-                local _, err = serve()
-                if not err then
-                    task.wait(0.8)
-                    advanceDialog(8)
-                    B.cup       = nil
-                    B.lastOrder = nil
-                end
-
-            elseif B.cup.nextStep == "Brew" then
-                if pending.brew then doBrew() end
-
-            elseif B.cup.nextStation then
-                local name = B.cup.nextStation
-                local okw  = doStation(name)
-                if okw then
-                    if pending.pick then
-                        pickFlavour(B.lastOrder and B.lastOrder.flavour)
-                    elseif pending.brew then
-                        doBrew()
-                    end
-                end
-            end
-
-            task.wait(0.25)
-        end
-        syncFarmTimer()
-    end)
-    log("loop jalan")
-end
-
-function B.stop()
-    B.running = false
-    syncFarmTimer()
-    log("loop berhenti")
-end
-
-local Wind = loadstring(game:HttpGet(
-    "https://raw.githubusercontent.com/Footagesus/WindUI/main/dist/main.lua"
-))()
-
-local Window = Wind:CreateWindow({
-    Title      = "AutoBarista Jakarta",
-    SubTitle   = "Autofarm",
-    TabWidth   = 160,
-    Size       = UDim2.fromOffset(580, 460),
-    Theme      = "Dark",
-    ToggleKey  = Enum.KeyCode.RightShift,
-    OpenButton = {
-        Enabled   = true,
-        Title     = "AutoBarista",
-        Draggable = true,
-    },
-})
-
-local FarmTab = Window:Tab({ Title = "Autofarm", Icon = "coffee" })
-
-FarmTab:Toggle({
-    Title    = "Auto Barista",
-    Default  = false,
-    Callback = function(state)
-        if state then
-            setupUi()
-            B.run()
+        if vehicle then
+            raceInstantTo(vehicle, raceCheckpoints[1])
         else
-            B.stop()
+            char2:PivotTo(raceCheckpoints[1])
+        end
+
+        local raceStarted = false
+        local conn
+        conn = ShowRaceTrack.OnClientEvent:Connect(function(state)
+            if state == true then
+                raceStarted = true
+                conn:Disconnect()
+            end
+        end)
+
+        local elapsed = 0
+        while not raceStarted and elapsed < 60 and raceRunning do
+            task.wait(0.5)
+            elapsed += 0.5
+        end
+        if conn then conn:Disconnect() end
+
+        if not raceStarted then
+            warn("[AutoRace] ShowRaceTrack timeout — retrying...")
+            task.wait(3)
+            continue
+        end
+
+        task.wait(12)
+
+        for i = 2, #raceCheckpoints do
+            if not raceRunning then break end
+            char2   = player.Character or player.CharacterAdded:Wait()
+            vehicle = getRaceVehicle()
+            if vehicle then
+                raceTweenTo(vehicle, raceCheckpoints[i], raceTpTime)
+            else
+                char2:PivotTo(raceCheckpoints[i])
+            end
+            task.wait(1)
+        end
+
+        task.wait(2)
+    end
+end
+
+-- ============================================================
+-- RAYFIELD GEN2 UI
+-- ============================================================
+local window = Rayfield:CreateWindow({
+    name     = "Projectsion",
+    subtitle = "Driving Experience: Japan",
+    theme    = "cobalt",
+})
+
+-- ── TAB 1: AUTO FARM ────────────────────────────────────────
+local autoJobTab = window:CreateTab({ name = "AutoFarm" })
+
+autoJobTab:CreateDropdown({
+    name            = "Select Vehicle",
+    options         = vehiclelist,
+    currentOption   = { selectedVehicle },
+    multipleOptions = false,
+    callback        = function(option)
+        selectedVehicle = type(option) == "table" and option[1] or option
+    end,
+})
+
+autoJobTab:CreateSlider({
+    name      = "Teleport Delay",
+    range     = { 1, 60 },
+    increment = 1,
+    value     = teleportTime,
+    suffix    = " Seconds",
+    callback  = function(value)
+        teleportTime = value
+    end,
+})
+
+autoJobTab:CreateToggle({
+    name     = "Start AutoFarm",
+    callback = function(value)
+        autofarmstart = value
+        if autofarmstart then
+            initialMoney      = getPlayerMoney()
+            farmStartTime     = tick()
+            lastEarned        = 0
+            currentHourlyRate = 0
+            task.spawn(main)
+        else
+            countdownTime     = 0
+            workspace.Gravity = 196.2
+            lastEarned        = 0
+            currentHourlyRate = 0
         end
     end,
 })
 
-local servedLabel = FarmTab:Paragraph({ Title = "Served", Desc = "0" })
-task.spawn(function()
-    while true do
-        task.wait(1)
-        pcall(function() servedLabel:SetDesc(tostring(B.served)) end)
-    end
-end)
+-- ── TAB 2: AUTO RACE ────────────────────────────────────────
+local autoRaceTab = window:CreateTab({ name = "Auto Race" })
 
-FarmTab:Button({
-    Title    = "Print Status ke Console",
-    Callback = function()
-        local s = B.status()
-        print("[auto] onShift:", s.onShift)
-        print("[auto] served:",  s.served)
-        print("[auto] running:", s.running)
-        print("[auto] cup:",     s.cup and s.cup.nextStation or "nil")
-        print("[auto] order:",   s.lastOrder and s.lastOrder.menu or "nil")
+autoRaceTab:CreateSlider({
+    name      = "Teleport Time",
+    range     = { 1, 20 },
+    increment = 1,
+    value     = raceTpTime,
+    suffix    = " Seconds",
+    callback  = function(value)
+        raceTpTime = value
     end,
 })
 
-local SettingsTab = Window:Tab({ Title = "Settings", Icon = "settings" })
+autoRaceTab:CreateToggle({
+    name     = "Start Auto Race",
+    callback = function(state)
+        if state then
+            local char2   = player.Character or player.CharacterAdded:Wait()
+            local vehicle = getRaceVehicle()
 
-SettingsTab:Slider({
-    Title     = "Customer Walk Speed",
-    Value     = { Min = 16, Max = 200, Default = 60 },
-    Increment = 1,
-    Callback  = function(v) FAST_WALK = v end,
-})
+            if not vehicle then
+                Rayfield:Notify({
+                    title    = "Auto Race",
+                    content  = "Spawn your car first before starting the auto race.",
+                    duration = 5,
+                })
+                Rayfield.Flags["Start Auto Race"] = false
+                return
+            end
 
-SettingsTab:Slider({
-    Title     = "Settle Delay (ms)",
-    Value     = { Min = 100, Max = 1000, Default = 450 },
-    Increment = 10,
-    Callback  = function(v) SETTLE = v / 1000 end,
-})
-
-SettingsTab:Button({
-    Title    = "Keluar Job (Unemployee)",
-    Callback = function()
-        B.stop()
-        pcall(function() JobRemote:FireServer("Unemployee") end)
-        B.cup, B.lastOrder = nil, nil
-        pending.pick, pending.brew = nil, nil
-        print("[auto] keluar job")
+            raceRunning = true
+            task.spawn(runRaceLoop)
+        else
+            raceRunning = false
+        end
     end,
 })
 
-local StatsTab = Window:Tab({ Title = "Stats", Icon = "bar-chart-2" })
+-- ── TAB 3: STATS ────────────────────────────────────────────
+local statsTab = window:CreateTab({ name = "Stats" })
 
-statTimer   = StatsTab:Paragraph({ Title = "Session Timer",  Desc = "00:00:00" })
-statRPH     = StatsTab:Paragraph({ Title = "Earning / Hour", Desc = "—" })
-statTotal   = StatsTab:Paragraph({ Title = "Total Earned",   Desc = "RP. 0" })
-statBalance = StatsTab:Paragraph({ Title = "Money Balance",  Desc = "RP. 0" })
+local nextTeleportStat = statsTab:CreateStat({
+    name   = "Next Teleport In",
+    suffix = "s",
+    value  = 0,
+})
+
+local earnedMoneyStat = statsTab:CreateStat({
+    name   = "Total Earned Money",
+    prefix = "¥",
+    value  = 0,
+})
+
+local hourlyRateStat = statsTab:CreateStat({
+    name   = "Income per Hour",
+    prefix = "¥",
+    suffix = " / Hour",
+    value  = 0,
+})
 
 task.spawn(function()
-    while true do
-        task.wait(1)
-        pcall(function() statTimer:SetDesc(formatTime(getActiveSeconds())) end)
-        pcall(function() statRPH:SetDesc(computeRPH()) end)
-        local PlayerData = lp:FindFirstChild("PlayerData") or lp:FindFirstChild("leaderstats")
-        local rpVal      = PlayerData and (PlayerData:FindFirstChild("RPValue") or PlayerData:FindFirstChild("RP") or PlayerData:FindFirstChild("Money"))
-        pcall(function()
-            statBalance:SetDesc(rpVal and formatRP(rpVal.Value) or "—")
-        end)
+    while task.wait(0.5) do
+        if autofarmstart then
+            nextTeleportStat:Set(math.ceil(countdownTime))
+            local currentMoney = getPlayerMoney()
+            if initialMoney == 0 and currentMoney > 0 then
+                initialMoney = currentMoney
+            end
+            local earned = math.max(0, currentMoney - initialMoney)
+            earnedMoneyStat:Set(earned)
+            if earned > lastEarned then
+                local elapsedTime = math.max(1, tick() - farmStartTime)
+                local newRate     = math.floor((earned / elapsedTime) * 3600)
+                if newRate > currentHourlyRate then
+                    currentHourlyRate = newRate
+                    hourlyRateStat:Set(currentHourlyRate)
+                end
+                lastEarned = earned
+            end
+        else
+            nextTeleportStat:Set(0)
+            lastEarned        = 0
+            currentHourlyRate = 0
+        end
     end
 end)
 
-local MiscTab = Window:Tab({ Title = "Misc", Icon = "music" })
+-- ── TAB 4: MISC ─────────────────────────────────────────────
+local miscTab = window:CreateTab({ name = "Misc" })
 
-MiscTab:Button({
-    Title    = "▶  Launch YouTube Music Player",
-    Callback = function()
+miscTab:CreateButton({
+    name     = "Reset Character",
+    callback = function()
+        if player.Character then
+            player.Character:BreakJoints()
+        end
+    end,
+})
+
+miscTab:CreateButton({
+    name     = "Open Basic Box (instant)",
+    callback = function()
         task.spawn(function()
-            local ok, err = pcall(function()
-                loadstring(game:HttpGet(
-                    "https://raw.githubusercontent.com/Dan41/Roblox-Scripts/refs/heads/main/Youtube%20Music%20Player/YoutubeMusicPlayer.lua",
-                    true
-                ))()
-            end)
-            if not ok then warn("[YMP] gagal launch:", err) end
+            for i = 1, 50 do
+                task.wait(0.05)
+                ReplicatedStorage.Box.Remotes.Client.RollBox:FireServer("BasicBox")
+            end
         end)
     end,
 })
 
-MiscTab:Button({
-    Title    = "Clear Log",
-    Callback = function()
-        B.log = {}
-        print("[auto] log dikosongkan")
+-- ── GASHAPON AUTO SPIN ──────────────────────────────────────
+local spinEvent     = ReplicatedStorage:WaitForChild("Gashapon"):WaitForChild("Events"):WaitForChild("Spin")
+local notifEvent    = ReplicatedStorage:WaitForChild("General"):WaitForChild("NotificatePlayer")
+local showInterface = ReplicatedStorage:WaitForChild("Gashapon"):WaitForChild("Events"):WaitForChild("ShowInterface")
+
+local gashaponConfig = {
+    IsRunning = false,
+    ItemType  = "Basic A",
+    TotalSpin = 150,
+    DelayAnim = 5,
+    SpinCount = 0,
+}
+
+local killConn = nil
+
+miscTab:CreateSection({ name = "Gashapon Auto Spin" })
+
+miscTab:CreateDropdown({
+    name            = "Item Type",
+    options         = { "Basic A", "Basic B", "Basic C", "Basic D", "Basic E", "Basic F" },
+    currentOption   = { "Basic A" },
+    multipleOptions = false,
+    callback        = function(option)
+        gashaponConfig.ItemType = type(option) == "table" and option[1] or option
     end,
 })
 
-MiscTab:Button({
-    Title    = "Dump Log ke Console",
-    Callback = function()
-        for i, line in ipairs(B.log) do
-            print(string.format("[log %d] %s", i, line))
+miscTab:CreateSlider({
+    name      = "Total Spins",
+    range     = { 1, 10000 },
+    increment = 1,
+    value     = 150,
+    suffix    = "x",
+    callback  = function(value)
+        gashaponConfig.TotalSpin = value
+    end,
+})
+
+miscTab:CreateSlider({
+    name      = "Spin Delay",
+    range     = { 1, 15 },
+    increment = 0.5,
+    value     = 5,
+    suffix    = "s",
+    callback  = function(value)
+        gashaponConfig.DelayAnim = value
+    end,
+})
+
+showInterface.OnClientEvent:Connect(function(itemType, priceStr, colors)
+    if not gashaponConfig.IsRunning then return end
+    local colorInfo = ""
+    if colors and type(colors) == "table" and typeof(colors[1]) == "Color3" then
+        local c = colors[1]
+        colorInfo = string.format(" | Color: R=%.2f G=%.2f B=%.2f", c.R, c.G, c.B)
+    end
+    print(string.format("[Gashapon] #%d → %s | %s%s",
+        gashaponConfig.SpinCount,
+        tostring(itemType),
+        tostring(priceStr),
+        colorInfo
+    ))
+end)
+
+miscTab:CreateToggle({
+    name     = "Auto Spin Gashapon",
+    callback = function(state)
+        gashaponConfig.IsRunning = state
+
+        if state then
+            gashaponConfig.SpinCount = 0
+            if killConn then killConn:Disconnect() end
+            killConn = notifEvent.OnClientEvent:Connect(function(...)
+                for _, msg in ipairs({ ... }) do
+                    if type(msg) == "string" and msg:find("Not enough currency") then
+                        gashaponConfig.IsRunning = false
+                        if killConn then killConn:Disconnect(); killConn = nil end
+                    end
+                end
+            end)
+
+            task.spawn(function()
+                print("[Gashapon] Starting " .. gashaponConfig.TotalSpin .. "x on [" .. gashaponConfig.ItemType .. "]")
+                for i = 1, gashaponConfig.TotalSpin do
+                    if not gashaponConfig.IsRunning then break end
+                    gashaponConfig.SpinCount = i
+                    print("[Gashapon] Spin " .. i .. "/" .. gashaponConfig.TotalSpin)
+                    spinEvent:FireServer(gashaponConfig.ItemType)
+                    task.wait(0.5)
+                    firesignal(showInterface.OnClientEvent,
+                        gashaponConfig.ItemType,
+                        "\xC2\xA53.000.000",
+                        { Color3.new(0.86666697263718, 0.86666697263718, 0.86666697263718) }
+                    )
+                    task.wait(gashaponConfig.DelayAnim + math.random() * 0.5)
+                end
+
+                if gashaponConfig.IsRunning then
+                    print("[Gashapon] Done. " .. gashaponConfig.TotalSpin .. "x completed.")
+                else
+                    print("[Gashapon] Stopped at spin " .. gashaponConfig.SpinCount .. "/" .. gashaponConfig.TotalSpin)
+                end
+
+                gashaponConfig.IsRunning = false
+                if killConn then killConn:Disconnect(); killConn = nil end
+            end)
+        else
+            if killConn then killConn:Disconnect(); killConn = nil end
+            print("[Gashapon] Stopped manually at spin " .. gashaponConfig.SpinCount)
         end
     end,
 })
 
-setupUi()
-print("[auto] WindUI siap — aktifkan Auto Barista di tab Autofarm")
-print("[auto] B.stop() | B.status() | B.run() tersedia di console")
-
-return B
+-- ── DISCONNECT HANDLER ──────────────────────────────────────
+game:GetService("GuiService").ErrorMessageChanged:Connect(function(errMsg)
+    if errMsg and errMsg ~= "" then
+        print("[Projectsion] Disconnected: " .. errMsg)
+    end
+end)
