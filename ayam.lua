@@ -1,4 +1,3 @@
-j
 if not game:IsLoaded() then game.Loaded:Wait() end
 
 local RS         = game:GetService("ReplicatedStorage")
