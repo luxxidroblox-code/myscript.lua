@@ -13,13 +13,47 @@ local lp        = Players.LocalPlayer
 local PlayerGui = lp:WaitForChild("PlayerGui")
 
 if not NpcDialog then
-    warn("[auto] RemoteEvents.NpcDialog tidak ada (bukan map Jakarta?) - script berhenti")
+    warn("[auto] RemoteEvents.NpcDialog tidak ada - script berhenti")
     return nil
 end
 
 local TAKE      = { ["Tanya Pesanan"] = true, ["Ask for order"] = true }
 local FAST_WALK = 60
 local SETTLE    = 0.45
+
+local NOCLIP     = false
+local _noclipConn = nil
+
+local function setNoclip(on)
+    NOCLIP = on and true or false
+    local c = lp.Character
+    if c then
+        for _, d in ipairs(c:GetDescendants()) do
+            if d:IsA("BasePart") then
+                if NOCLIP then
+                    if d.CanCollide then d.CanCollide = false end
+                else
+                    if d.Name ~= "HumanoidRootPart" and not d.CanCollide then
+                        d.CanCollide = true
+                    end
+                end
+            end
+        end
+    end
+    if NOCLIP and not _noclipConn then
+        _noclipConn = RunService.Stepped:Connect(function()
+            if not NOCLIP then return end
+            local ch = lp.Character
+            if not ch then return end
+            for _, d in ipairs(ch:GetDescendants()) do
+                if d:IsA("BasePart") and d.CanCollide then d.CanCollide = false end
+            end
+        end)
+    elseif not NOCLIP and _noclipConn then
+        _noclipConn:Disconnect()
+        _noclipConn = nil
+    end
+end
 
 local B = {
     running = false, cup = nil, cupN = 0, lastOrder = nil, newOrderAt = nil,
@@ -253,7 +287,7 @@ local function hookBarista(remote)
             B.cupN = B.cupN + 1
         elseif action == "NewOrder" then
             B.newOrderAt = os.clock()
-            log("ev NewOrder (tunggu ~4s sampai server anggap customer di kasir)")
+            log("ev NewOrder")
         elseif action == "OrderTaken" then
             B.lastOrder  = { id = a1, menu = a2, flavour = a3 }
             B.newOrderAt = nil
@@ -509,12 +543,14 @@ function B.status()
         counter   = counter(),
         served    = B.served,
         running   = B.running,
+        noclip    = NOCLIP,
     }
 end
 
 function B.run()
     if B.running then return end
     B.running = true
+    setNoclip(true)
     syncFarmTimer()
     task.spawn(function()
         if lp:GetAttribute("NpcDialogOpen") ~= nil then advanceDialog(8) end
@@ -597,6 +633,7 @@ end
 
 function B.stop()
     B.running = false
+    setNoclip(false)
     syncFarmTimer()
     log("loop berhenti")
 end
@@ -648,6 +685,7 @@ FarmTab:Button({
         print("[auto] onShift:", s.onShift)
         print("[auto] served:",  s.served)
         print("[auto] running:", s.running)
+        print("[auto] noclip:",  s.noclip)
         print("[auto] cup:",     s.cup and s.cup.nextStation or "nil")
         print("[auto] order:",   s.lastOrder and s.lastOrder.menu or "nil")
     end,
