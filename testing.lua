@@ -81,7 +81,6 @@ _G.BaristaSpeedMax      = 380
 _G.AutoPoliceEnabled    = false
 _G.blackscreen          = false
 _G.RejoinTriggered      = false
-_G.RejoinEarnedLimit    = 300000000
 
 _G.AutoWebhook  = false
 _G.WebhookURL   = ""
@@ -312,93 +311,34 @@ PlayerData.RPValue.Changed:Connect(function(newMoney)
     lastMoney = newMoney
 end)
 
-local function isPrivateServerInstance()
-    if type(_G.IsPrivateServer) == "boolean" then
-        return _G.IsPrivateServer
-    end
-    return (game.PrivateServerId ~= nil and game.PrivateServerId ~= "")
-        or (game.PrivateServerOwnerId ~= nil and game.PrivateServerOwnerId ~= 0)
-end
+local REJOIN_TARGET = 300000000
 
 local function RejoinServer()
-    if _G._RejoinInProgress then return end
-    _G._RejoinInProgress = true
-
     _G.AutofarmCourier   = false
     _G.AutoFarmBarista   = false
     _G.AutoPoliceEnabled = false
     _G.AutoDriveActive   = false
     _G.RideGOEnabled     = false
-    _syncFarmTimer()
-
+    pcall(_syncFarmTimer)
     task.spawn(function()
-        local queue_teleport = queue_on_teleport
-            or (syn and syn.queue_on_teleport)
-            or (fluxus and fluxus.queue_on_teleport)
-
-        if queue_teleport then
-            pcall(function()
-                queue_teleport([[
-                    if not game:IsLoaded() then game.Loaded:Wait() end
-                    task.wait(4)
-                    pcall(function()
-                        loadstring(game:HttpGet(
-                            "https://raw.githubusercontent.com/luxxidroblox-code/myscript.lua/refs/heads/main/adonis.lua"
-                        ))()
-                    end)
-                    task.wait(2)
-                    pcall(function()
-                        loadstring(game:HttpGet(
-                            "https://raw.githubusercontent.com/luxxidroblox-code/myscript.lua/refs/heads/main/doc.lua"
-                        ))()
-                    end)
-                ]])
-            end)
+        if #Players:GetPlayers() <= 1 then
+            pcall(function() LP:Kick("\nRejoining...") end)
+            task.wait(0.3)
+            pcall(function() TeleportService:Teleport(game.PlaceId, LP) end)
+        else
+            pcall(function() TeleportService:TeleportToPlaceInstance(game.PlaceId, game.JobId, LP) end)
         end
-
-        if isPrivateServerInstance() and type(_G.PrivateServerRejoin) == "function" then
-            pcall(_G.PrivateServerRejoin)
-            task.wait(5)
-            _G._RejoinInProgress = false
-            return
-        end
-
-        local placeId = game.PlaceId
-        local jobId   = game.JobId
-
-        if not isPrivateServerInstance() and jobId and jobId ~= "" and #Players:GetPlayers() > 1 then
-            local okInstance = pcall(function()
-                TeleportService:TeleportToPlaceInstance(placeId, jobId, LP)
-            end)
-            if okInstance then
-                task.wait(5)
-                _G._RejoinInProgress = false
-                return
-            end
-        end
-
-        pcall(function()
-            TeleportService:Teleport(placeId, LP)
-        end)
-
-        task.wait(5)
-        _G._RejoinInProgress = false
     end)
 end
 
 task.spawn(function()
-    task.wait(5)
-    while task.wait(1) do
-        if not _G.RejoinTriggered then
-            local limit = tonumber(_G.RejoinEarnedLimit) or 300000000
-            local courierHit = _G.AutofarmCourier and ((_G.CourierEarned or 0) >= limit)
-            local policeHit  = _G.AutoPoliceEnabled and ((_G.PoliceEarned or 0) >= limit)
-
-            if courierHit or policeHit then
-                _G.RejoinTriggered = true
-                RejoinServer()
-                break
-            end
+    task.wait(10)
+    while task.wait(2) do
+        if not _G.RejoinTriggered
+        and (_G.CourierEarned >= REJOIN_TARGET or _G.PoliceEarned >= REJOIN_TARGET) then
+            _G.RejoinTriggered = true
+            RejoinServer()
+            break
         end
     end
 end)
@@ -621,7 +561,7 @@ local function CourierWalkTo(targetPos)
     local startTime  = os.clock()
     while _G.AutofarmCourier and os.clock() - startTime < 12 do
         local Char = LP.Character
-        local Hum  = Char and Char:FindFirstChild("Humanoid")
+        local Hum  = Char and Char:FindFirstChildOfClass("Humanoid")
         local Root = Char and Char:FindFirstChild("HumanoidRootPart")
         if not Hum or not Root or Hum.Health <= 0 then return false end
         if Hum.SeatPart or Hum.Sit then CourierStand() end
@@ -632,7 +572,7 @@ local function CourierWalkTo(targetPos)
     end
     pcall(function()
         local Char = LP.Character
-        local Hum  = Char and Char:FindFirstChild("Humanoid")
+        local Hum  = Char and Char:FindFirstChildOfClass("Humanoid")
         local Root = Char and Char:FindFirstChild("HumanoidRootPart")
         if not Hum or not Root then return end
         Hum:MoveTo(Root.Position)
