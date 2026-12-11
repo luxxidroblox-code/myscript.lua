@@ -12,7 +12,7 @@ if not getgenv().__DDSC_BYPASSED then
         if typeof(v) == "table" then
             local DetectFunc = rawget(v, "Detected")
             local KillFunc = rawget(v, "Kill")
-        
+
             if typeof(DetectFunc) == "function" then
                 hookfunction(DetectFunc, function(Action, Info, NoCrash)
                     if Action ~= "_" and DEBUG then
@@ -21,7 +21,7 @@ if not getgenv().__DDSC_BYPASSED then
                     return true
                 end)
             end
-        
+
             if typeof(KillFunc) == "function" then
                 hookfunction(KillFunc, function(Info)
                     if DEBUG then warn("Adonis kick bypassed: " .. tostring(Info)) end
@@ -313,21 +313,107 @@ end)
 
 local REJOIN_TARGET = 300000000
 
-local function RejoinServer()
-    _G.AutofarmCourier   = false
-    _G.AutoFarmBarista   = false
-    _G.AutoPoliceEnabled = false
-    _G.AutoDriveActive   = false
-    _G.RideGOEnabled     = false
+local RejoinSnapshot = {
+    Courier = false,
+    Barista = false,
+    Police  = false,
+    Drive   = false,
+    RideGO  = false,
+    Active  = false,
+    Attempt = 0,
+}
+
+local function RejoinSnapshotTake()
+    RejoinSnapshot.Courier = _G.AutofarmCourier
+    RejoinSnapshot.Barista = _G.AutoFarmBarista
+    RejoinSnapshot.Police  = _G.AutoPoliceEnabled
+    RejoinSnapshot.Drive   = _G.AutoDriveActive
+    RejoinSnapshot.RideGO  = _G.RideGOEnabled
+    RejoinSnapshot.Active  = RejoinSnapshot.Courier or RejoinSnapshot.Barista
+                          or RejoinSnapshot.Police  or RejoinSnapshot.Drive
+                          or RejoinSnapshot.RideGO
+end
+
+local function RejoinSnapshotRestore()
+    _G.AutofarmCourier   = RejoinSnapshot.Courier
+    _G.AutoFarmBarista   = RejoinSnapshot.Barista
+    _G.AutoPoliceEnabled = RejoinSnapshot.Police
+    _G.AutoDriveActive   = RejoinSnapshot.Drive
+    _G.RideGOEnabled     = RejoinSnapshot.RideGO
     pcall(_syncFarmTimer)
+end
+
+local function RejoinSnapshotClear()
+    RejoinSnapshot.Courier = false
+    RejoinSnapshot.Barista = false
+    RejoinSnapshot.Police  = false
+    RejoinSnapshot.Drive   = false
+    RejoinSnapshot.RideGO  = false
+    RejoinSnapshot.Active  = false
+    RejoinSnapshot.Attempt = 0
+end
+
+local function RejoinServer()
+    if _G.RejoinTriggered then return end
+    _G.RejoinTriggered = true
+    RejoinSnapshotTake()
+
+    local function applyStop()
+        _G.AutofarmCourier   = false
+        _G.AutoFarmBarista   = false
+        _G.AutoPoliceEnabled = false
+        _G.AutoDriveActive   = false
+        _G.RideGOEnabled     = false
+        pcall(_syncFarmTimer)
+    end
+
     task.spawn(function()
-        if #Players:GetPlayers() <= 1 then
-            pcall(function() LP:Kick("\nRejoining...") end)
-            task.wait(0.3)
-            pcall(function() TeleportService:Teleport(game.PlaceId, LP) end)
-        else
-            pcall(function() TeleportService:TeleportToPlaceInstance(game.PlaceId, game.JobId, LP) end)
+        applyStop()
+        task.wait(0.25)
+
+        for attempt = 1, 4 do
+            RejoinSnapshot.Attempt = attempt
+            local ok, err
+            local useAsync = (typeof(TeleportAsync) == "function") and true or false
+            local useAsyncSvc = pcall(function()
+                return TeleportService:GetAttribute("AsyncSupported")
+            end)
+
+            if useAsync then
+                ok, err = pcall(function()
+                    TeleportAsync(game.PlaceId, {LP})
+                end)
+            else
+                if #Players:GetPlayers() <= 1 then
+                    ok, err = pcall(function()
+                        LP:Kick("\nRejoining (attempt " .. attempt .. ")...")
+                    end)
+                    if ok then
+                        task.wait(0.25)
+                        ok, err = pcall(function()
+                            TeleportService:Teleport(game.PlaceId, LP)
+                        end)
+                    end
+                else
+                    ok, err = pcall(function()
+                        TeleportService:TeleportToPlaceInstance(game.PlaceId, game.JobId, LP)
+                    end)
+                end
+            end
+
+            if ok then
+                _G.RejoinTriggered = false
+                RejoinSnapshotClear()
+                return
+            end
+
+            warn(string.format("[PROJECTSION][REJOIN] attempt %d failed: %s", attempt, tostring(err)))
+            task.wait(1 + attempt)
         end
+
+        warn("[PROJECTSION][REJOIN] all teleport attempts failed, restoring farm state")
+        _G.RejoinTriggered = false
+        RejoinSnapshotRestore()
     end)
 end
 
@@ -336,9 +422,7 @@ task.spawn(function()
     while task.wait(2) do
         if not _G.RejoinTriggered
         and (_G.CourierEarned >= REJOIN_TARGET or _G.PoliceEarned >= REJOIN_TARGET) then
-            _G.RejoinTriggered = true
             RejoinServer()
-            break
         end
     end
 end)
@@ -411,7 +495,7 @@ end
 local function Tween(targetCFrame, keepSit)
     local Char = LP.Character
     local Root = Char and Char:FindFirstChild("HumanoidRootPart")
-    local Hum  = Char and Char:FindFirstChild("Humanoid")
+    local Hum  = Char and Char:FindFirstChildOfClass("Humanoid")
     if not Root or not Hum then return end
     pcall(function()
         local seat = Hum.SeatPart
@@ -623,10 +707,26 @@ task.spawn(function()
         task.wait(1)
         if _G.AutofarmCourier then
             SwitchToCourier()
-            local Char = LP.Character or LP.CharacterAdded:Wait()
-            local Hum  = Char:WaitForChild("Humanoid")
-            local Root = Char:WaitForChild("HumanoidRootPart")
+
+            local Char
+            local waited = 0
+            repeat
+                Char = LP.Character
+                if Char and Char.Parent then break end
+                if not _G.AutofarmCourier then break end
+                task.wait(0.5)
+                waited = waited + 0.5
+            until waited >= 15
+            if not _G.AutofarmCourier then continue end
+            if not Char or not Char.Parent then
+                warn("[PROJECTSION][COURIER] character unavailable, retrying")
+                continue
+            end
+
+            local Hum  = Char:FindFirstChildOfClass("Humanoid")
+            local Root = Char:FindFirstChild("HumanoidRootPart")
             if not (Hum and Root and Hum.Health > 0) then continue end
+
             local BoxTempatAmbil = workspace:FindFirstChild("Livrason")
                                    and workspace.Livrason:FindFirstChild("Take1")
             local TargetBlock, TargetPrompt = GetActivePointEx()
@@ -644,8 +744,11 @@ task.spawn(function()
                         :WaitForChild("TeamChangeRequest")
                         :FireServer("Civilian", 0, 0, 0, "Detector")
                     WaktuKosong = nil
-                    repeat task.wait(1)
-                    until (LP.Team and LP.Team.Name == "Civilian") or not _G.AutofarmCourier
+                    local t0 = os.clock()
+                    while _G.AutofarmCourier and (os.clock() - t0) < 20 do
+                        if LP.Team and LP.Team.Name == "Civilian" then break end
+                        task.wait(1)
+                    end
                     task.wait(15)
                     continue
                 end
@@ -1067,15 +1170,16 @@ local function RequestPoliceJob()
             if Event then Event:FireServer("Police", 0, 0, 1428858969, "Detector") task.wait(2) end
         end
         local Character = LP.Character
-        while not Character or not Character.Parent or not Character:FindFirstChildOfClass("Humanoid")
-            or Character:FindFirstChildOfClass("Humanoid").Health <= 0 do
-            if not _G.AutoPoliceEnabled then break end
+        local t0 = os.clock()
+        while _G.AutoPoliceEnabled and (os.clock() - t0) < 15 do
+            if Character and Character.Parent and Character:FindFirstChildOfClass("Humanoid")
+               and Character:FindFirstChildOfClass("Humanoid").Health > 0 then break end
             task.wait(0.25)
             Character = LP.Character
         end
         NeedJobRefresh = false
-        if Character then
-            local HRP = Character:WaitForChild("HumanoidRootPart", 10)
+        if Character and Character.Parent then
+            local HRP = Character:FindFirstChild("HumanoidRootPart")
             if HRP then
                 SafePoliceTeleport(CFrame.new(2839.58398, 3.48455882, -838.377747, 0.999973476, -2.63135558e-08, 0.00728388596, 2.71063172e-08, 1, -1.08738945e-07, -0.00728388596, 1.08933499e-07, 0.999973476))
                 UnanchorAll()
@@ -1269,6 +1373,7 @@ end
 if LP.Character then setupCharacterDied(LP.Character) end
 table.insert(ActiveConnections, LP.CharacterAdded:Connect(function(char)
     setupCharacterDied(char)
+    _G.RejoinTriggered = false
     if _G.AutoPoliceEnabled and NeedJobRefresh and not RequestingJob then
         NeedJobRefresh = false
         task.wait(3)
