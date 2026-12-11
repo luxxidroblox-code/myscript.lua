@@ -455,33 +455,6 @@ local idledConn = LP.Idled:Connect(function()
 end)
 table.insert(ActiveConnections, idledConn)
 
-local d = false
-local h = {}
-local x, y
-setthreadidentity(2)
-for i, v in getgc(true) do
-    if typeof(v) == "table" then
-        local a = rawget(v, "Detected")
-        local b = rawget(v, "Kill")
-        if typeof(a) == "function" and not x then
-            x = a
-            local o; o = hookfunction(x, function(c, f, n) return true end)
-            table.insert(h, x)
-        end
-        if rawget(v, "Variables") and rawget(v, "Process") and typeof(b) == "function" and not y then
-            y = b
-            local o; o = hookfunction(y, function(f) end)
-            table.insert(h, y)
-        end
-    end
-end
-local o; o = hookfunction(getrenv().debug.info, newcclosure(function(...)
-    local a, f = ...
-    if x and a == x then return coroutine.yield(coroutine.running()) end
-    return o(...)
-end))
-setthreadidentity(7)
-
 local function SwitchToCourier()
     local TeamRemote = ReplicatedStorage:FindFirstChild("TeamChangeRequest", true)
     if TeamRemote then
@@ -2339,9 +2312,23 @@ local Wind = loadstring(game:HttpGet(
 
 _G._wallStart = os.time()
 
+local Config     = nil
+local cfgReady   = false
+local saveQueued = false
+
+local function queueSave()
+    if not cfgReady or saveQueued or not Config then return end
+    saveQueued = true
+    task.delay(1, function()
+        saveQueued = false
+        pcall(function() Config:Save() end)
+    end)
+end
+
 local Window = Wind:CreateWindow({
     Title    = "Projectsion",
     SubTitle = "Autofarm",
+    Folder   = "Projectsion",
     TabWidth = 160,
     Size     = UDim2.fromOffset(580, 460),
     Theme    = "Dark",
@@ -2355,71 +2342,73 @@ local Window = Wind:CreateWindow({
 
 local CourierTab = Window:Tab({ Title = "Courier", Icon = "package" })
 
-CourierTab:Toggle({
+local courierToggle = CourierTab:Toggle({
     Title   = "Auto Courier",
     Default = false,
     Callback = function(state)
         _G.AutofarmCourier = state
         updateBlackScreen()
+        queueSave()
     end,
 })
 
-CourierTab:Slider({
+local courierMin = CourierTab:Slider({
     Title     = "Min Speed",
     Value     = { Min = 50, Max = 500, Default = 150 },
     Increment = 1,
-    Callback  = function(v) _G.CourierSpeedMin = v end,
+    Callback  = function(v) _G.CourierSpeedMin = v queueSave() end,
 })
 
-CourierTab:Slider({
+local courierMax = CourierTab:Slider({
     Title     = "Max Speed",
     Value     = { Min = 50, Max = 500, Default = 330 },
     Increment = 1,
-    Callback  = function(v) _G.CourierSpeedMax = v end,
+    Callback  = function(v) _G.CourierSpeedMax = v queueSave() end,
 })
 
-CourierTab:Slider({
+local courierSit = CourierTab:Slider({
     Title     = "Sit Delay",
     Value     = { Min = 0, Max = 10, Default = 1 },
     Increment = 1,
-    Callback  = function(v) _G.CourierSitDelay = v end,
+    Callback  = function(v) _G.CourierSitDelay = v queueSave() end,
 })
 
-CourierTab:Slider({
+local courierWalk = CourierTab:Slider({
     Title     = "Walk Delay",
     Value     = { Min = 0, Max = 10, Default = 2 },
     Increment = 1,
-    Callback  = function(v) _G.CourierWalkDelay = v end,
+    Callback  = function(v) _G.CourierWalkDelay = v queueSave() end,
 })
 
 local BaristaTab = Window:Tab({ Title = "Barista", Icon = "coffee" })
 
-BaristaTab:Toggle({
+local baristaToggle = BaristaTab:Toggle({
     Title   = "Auto Barista",
     Default = false,
     Callback = function(state)
         _G.AutoFarmBarista = state
         updateBlackScreen()
+        queueSave()
     end,
 })
 
-BaristaTab:Slider({
+local baristaMin = BaristaTab:Slider({
     Title     = "Min Speed",
     Value     = { Min = 50, Max = 500, Default = 200 },
     Increment = 1,
-    Callback  = function(v) _G.BaristaSpeedMin = v end,
+    Callback  = function(v) _G.BaristaSpeedMin = v queueSave() end,
 })
 
-BaristaTab:Slider({
+local baristaMax = BaristaTab:Slider({
     Title     = "Max Speed",
     Value     = { Min = 50, Max = 500, Default = 380 },
     Increment = 1,
-    Callback  = function(v) _G.BaristaSpeedMax = v end,
+    Callback  = function(v) _G.BaristaSpeedMax = v queueSave() end,
 })
 
 local PoliceTab = Window:Tab({ Title = "Police", Icon = "shield" })
 
-PoliceTab:Toggle({
+local policeToggle = PoliceTab:Toggle({
     Title   = "Auto Police",
     Default = false,
     Callback = function(state)
@@ -2428,45 +2417,47 @@ PoliceTab:Toggle({
         if state and not RequestingJob then
             task.spawn(RequestPoliceJob)
         end
+        queueSave()
     end,
 })
 
-PoliceTab:Slider({
+local policeMin = PoliceTab:Slider({
     Title     = "Teleport Speed Min",
     Value     = { Min = 50, Max = 600, Default = 200 },
     Increment = 1,
-    Callback  = function(v) AutoPoliceConfig.TeleportSpeed.min = v end,
+    Callback  = function(v) AutoPoliceConfig.TeleportSpeed.min = v queueSave() end,
 })
 
-PoliceTab:Slider({
+local policeMax = PoliceTab:Slider({
     Title     = "Teleport Speed Max",
     Value     = { Min = 50, Max = 600, Default = 300 },
     Increment = 1,
-    Callback  = function(v) AutoPoliceConfig.TeleportSpeed.max = v end,
+    Callback  = function(v) AutoPoliceConfig.TeleportSpeed.max = v queueSave() end,
 })
 
 local RideTab = Window:Tab({ Title = "RideGO", Icon = "car" })
 
-RideTab:Toggle({
+local rideToggle = RideTab:Toggle({
     Title   = "RideGO",
     Default = false,
     Callback = function(state)
         if state then StartRideGO() else StopRideGO() end
+        queueSave()
     end,
 })
 
-RideTab:Slider({
+local rideMin = RideTab:Slider({
     Title     = "Min Speed",
     Value     = { Min = 30, Max = 230, Default = 70 },
     Increment = 1,
-    Callback  = function(v) rgState.MinSpeed = v end,
+    Callback  = function(v) rgState.MinSpeed = v queueSave() end,
 })
 
-RideTab:Slider({
+local rideMax = RideTab:Slider({
     Title     = "Max Speed",
     Value     = { Min = 30, Max = 230, Default = 95 },
     Increment = 1,
-    Callback  = function(v) rgState.MaxSpeed = v end,
+    Callback  = function(v) rgState.MaxSpeed = v queueSave() end,
 })
 
 local vehicleDropdown = RideTab:Dropdown({
@@ -2474,7 +2465,7 @@ local vehicleDropdown = RideTab:Dropdown({
     Values   = { "Fetching..." },
     Default  = "Fetching...",
     Callback = function(v)
-        if v ~= "Fetching..." then rgState.SelectedCar = v end
+        if v ~= "Fetching..." then rgState.SelectedCar = v queueSave() end
     end,
 })
 
@@ -2491,19 +2482,33 @@ end)
 
 local WebhookTab = Window:Tab({ Title = "Webhook", Icon = "link" })
 
-WebhookTab:Toggle({
+local webhookToggle = WebhookTab:Toggle({
     Title   = "Auto Webhook",
     Default = false,
-    Callback = function(state) _G.AutoWebhook = state end,
+    Callback = function(state) _G.AutoWebhook = state queueSave() end,
 })
 
-WebhookTab:Input({
+local webhookInput = WebhookTab:Input({
     Title       = "Webhook URL",
     Placeholder = "https://discord.com/api/webhooks/...",
-    Callback    = function(v) _G.WebhookURL = v end,
+    Callback    = function(v) _G.WebhookURL = v queueSave() end,
 })
 
 local MiscTab = Window:Tab({ Title = "Misc", Icon = "settings" })
+
+MiscTab:Button({
+    Title    = "Save Config",
+    Callback = function()
+        if Config then pcall(function() Config:Save() end) end
+    end,
+})
+
+MiscTab:Button({
+    Title    = "Load Config",
+    Callback = function()
+        if Config then pcall(function() Config:Load() end) end
+    end,
+})
 
 MiscTab:Button({
     Title    = "Rejoin Server",
@@ -2531,6 +2536,38 @@ task.spawn(function()
         pcall(function() statTimer:SetDesc(formatTime(getActiveSeconds())) end)
         pcall(function() statBalance:SetDesc(formatRP(PlayerData.RPValue.Value)) end)
     end
+end)
+
+task.spawn(function()
+    task.wait(3.5)
+    local ok = pcall(function()
+        Config = Window.ConfigManager:CreateConfig("Autofarm")
+        Config:Register("courierToggle",  courierToggle)
+        Config:Register("courierMin",     courierMin)
+        Config:Register("courierMax",     courierMax)
+        Config:Register("courierSit",     courierSit)
+        Config:Register("courierWalk",    courierWalk)
+        Config:Register("baristaToggle",  baristaToggle)
+        Config:Register("baristaMin",     baristaMin)
+        Config:Register("baristaMax",     baristaMax)
+        Config:Register("policeToggle",   policeToggle)
+        Config:Register("policeMin",      policeMin)
+        Config:Register("policeMax",      policeMax)
+        Config:Register("rideToggle",     rideToggle)
+        Config:Register("rideMin",        rideMin)
+        Config:Register("rideMax",        rideMax)
+        Config:Register("rideVehicle",    vehicleDropdown)
+        Config:Register("webhookToggle",  webhookToggle)
+        Config:Register("webhookInput",   webhookInput)
+    end)
+    if not ok or not Config then
+        warn("[PROJECTSION] ConfigManager unavailable")
+        return
+    end
+    pcall(function() Config:Load() end)
+    task.wait(0.5)
+    cfgReady = true
+    pcall(function() Config:Save() end)
 end)
 
 warn("[PROJECTSION] Loaded.")
