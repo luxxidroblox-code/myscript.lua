@@ -1,44 +1,81 @@
 if not game:IsLoaded() then game.Loaded:Wait() end
-task.wait(1)
+task.wait(13)
 
-if not getgenv().__DDSC_BYPASSED then
-    getgenv().__DDSC_BYPASSED = true
+if not getgenv() then return end
+if getgenv().__LUXXID_ADONIS_BYPASSED then return end
+getgenv().__LUXXID_ADONIS_BYPASSED = true
 
-    local getinfo = getinfo or debug.getinfo
-    local DEBUG = false
+local DEBUG = false
 
-    setthreadidentity(2)
-    for _, v in getgc(true) do
-        if typeof(v) == "table" then
-            local DetectFunc = rawget(v, "Detected")
-            local KillFunc = rawget(v, "Kill")
+local hadIdentity = type(setthreadidentity) == "function"
+if hadIdentity then pcall(setthreadidentity, 2) end
 
-            if typeof(DetectFunc) == "function" then
-                hookfunction(DetectFunc, function(Action, Info, NoCrash)
-                    if Action ~= "_" and DEBUG then
-                        warn("Adonis flag bypassed: " .. tostring(Action))
-                    end
-                    return true
+local hookedDetect = false
+local hookedKill   = false
+local detectFnRef  = nil
+
+pcall(function()
+    for _, v in next, getgc(true) do
+        if type(v) == "table" then
+            local det  = rawget(v, "Detected")
+            local kill = rawget(v, "Kill")
+
+            if not hookedDetect and type(det) == "function" then
+                detectFnRef = det
+                local ok = pcall(function()
+                    hookfunction(det, function(Action, Info, NoCrash)
+                        if DEBUG then
+                            warn("Adonis Detected bypassed: " .. tostring(Action))
+                        end
+                        return true
+                    end)
                 end)
+                hookedDetect = ok
             end
 
-            if typeof(KillFunc) == "function" then
-                hookfunction(KillFunc, function(Info)
-                    if DEBUG then warn("Adonis kick bypassed: " .. tostring(Info)) end
+            if not hookedKill and type(kill) == "function" then
+                local ok = pcall(function()
+                    hookfunction(kill, function(Info)
+                        if DEBUG then
+                            warn("Adonis Kill bypassed: " .. tostring(Info))
+                        end
+                    end)
                 end)
+                hookedKill = ok
             end
         end
     end
+end)
 
-    hookfunction(getrenv().debug.info or debug.getinfo, newcclosure(function(...)
-        if (...) == "Detected" then
-            return coroutine.yield(coroutine.running())
-        end
-        return debug.info(...)
-    end))
+local renv = getrenv and getrenv() or nil
+local realDebugInfo = (renv and renv.debug and renv.debug.info)
+                     or debug.info
 
-    setthreadidentity(7)
+if type(realDebugInfo) == "function" then
+    pcall(function()
+        local wrapped = newcclosure(function(fnOrLevel, what)
+            if fnOrLevel == detectFnRef then
+                return {
+                    source  = "=[C]",
+                    short_src = "[C]",
+                    what    = "C",
+                    linedefined = -1,
+                    lastlinedefined = -1,
+                    currentline = -1,
+                    namewhat = "",
+                    name = "",
+                    nups = 0,
+                    nparams = 0,
+                    isvararg = false,
+                }
+            end
+            return realDebugInfo(fnOrLevel, what)
+        end)
+        hookfunction(realDebugInfo, wrapped)
+    end)
 end
+
+if hadIdentity then pcall(setthreadidentity, 7) end
 
 pcall(function()
     local networkPause = game:GetService('CoreGui').RobloxGui:FindFirstChild('CoreScripts/NetworkPause')
