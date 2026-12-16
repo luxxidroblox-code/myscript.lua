@@ -94,6 +94,19 @@ local Workspace         = game:GetService("Workspace")
 local TeleportService   = game:GetService("TeleportService")
 local VIM               = game:GetService("VirtualInputManager")
 
+local AUTOEXEC_URL = "https://raw.githubusercontent.com/YourUser/YourRepo/main/Projectsion_Courier.lua"
+
+local queueTeleport = queue_on_teleport
+    or (syn and syn.queue_on_teleport)
+    or (fluxus and fluxus.queue_on_teleport)
+
+local function queueSelf()
+    if not queueTeleport or AUTOEXEC_URL == "" then return false end
+    local payload = 'if not game:IsLoaded() then game.Loaded:Wait() end\n'
+        .. 'loadstring(game:HttpGet("' .. AUTOEXEC_URL .. '"))()'
+    return pcall(queueTeleport, payload)
+end
+
 local CourierSettings = require(ReplicatedStorage:WaitForChild("Delivery System"):WaitForChild("Settings"))
 local MachinePrompt   = workspace.BaristaJob.Interactions.MachinePart.MachinePart.MachinePrompt
 local RegisterPrompt  = workspace.BaristaJob.Interactions.RegisterPart.RegisterPart.RegisterPrompt
@@ -350,107 +363,21 @@ end)
 
 local REJOIN_TARGET = 300000000
 
-local RejoinSnapshot = {
-    Courier = false,
-    Barista = false,
-    Police  = false,
-    Drive   = false,
-    RideGO  = false,
-    Active  = false,
-    Attempt = 0,
-}
-
-local function RejoinSnapshotTake()
-    RejoinSnapshot.Courier = _G.AutofarmCourier
-    RejoinSnapshot.Barista = _G.AutoFarmBarista
-    RejoinSnapshot.Police  = _G.AutoPoliceEnabled
-    RejoinSnapshot.Drive   = _G.AutoDriveActive
-    RejoinSnapshot.RideGO  = _G.RideGOEnabled
-    RejoinSnapshot.Active  = RejoinSnapshot.Courier or RejoinSnapshot.Barista
-                          or RejoinSnapshot.Police  or RejoinSnapshot.Drive
-                          or RejoinSnapshot.RideGO
-end
-
-local function RejoinSnapshotRestore()
-    _G.AutofarmCourier   = RejoinSnapshot.Courier
-    _G.AutoFarmBarista   = RejoinSnapshot.Barista
-    _G.AutoPoliceEnabled = RejoinSnapshot.Police
-    _G.AutoDriveActive   = RejoinSnapshot.Drive
-    _G.RideGOEnabled     = RejoinSnapshot.RideGO
-    pcall(_syncFarmTimer)
-end
-
-local function RejoinSnapshotClear()
-    RejoinSnapshot.Courier = false
-    RejoinSnapshot.Barista = false
-    RejoinSnapshot.Police  = false
-    RejoinSnapshot.Drive   = false
-    RejoinSnapshot.RideGO  = false
-    RejoinSnapshot.Active  = false
-    RejoinSnapshot.Attempt = 0
-end
-
 local function RejoinServer()
-    if _G.RejoinTriggered then return end
-    _G.RejoinTriggered = true
-    RejoinSnapshotTake()
-
-    local function applyStop()
-        _G.AutofarmCourier   = false
-        _G.AutoFarmBarista   = false
-        _G.AutoPoliceEnabled = false
-        _G.AutoDriveActive   = false
-        _G.RideGOEnabled     = false
-        pcall(_syncFarmTimer)
-    end
-
+    _G.AutofarmCourier   = false
+    _G.AutoFarmBarista   = false
+    _G.AutoPoliceEnabled = false
+    _G.AutoDriveActive   = false
+    _G.RideGOEnabled     = false
+    pcall(_syncFarmTimer)
     task.spawn(function()
-        applyStop()
-        task.wait(0.25)
-
-        for attempt = 1, 4 do
-            RejoinSnapshot.Attempt = attempt
-            local ok, err
-            local useAsync = (typeof(TeleportAsync) == "function") and true or false
-            local useAsyncSvc = pcall(function()
-                return TeleportService:GetAttribute("AsyncSupported")
-            end)
-
-            if useAsync then
-                ok, err = pcall(function()
-                    TeleportAsync(game.PlaceId, {LP})
-                end)
-            else
-                if #Players:GetPlayers() <= 1 then
-                    ok, err = pcall(function()
-                        LP:Kick("\nRejoining (attempt " .. attempt .. ")...")
-                    end)
-                    if ok then
-                        task.wait(0.25)
-                        ok, err = pcall(function()
-                            TeleportService:Teleport(game.PlaceId, LP)
-                        end)
-                    end
-                else
-                    ok, err = pcall(function()
-                        TeleportService:TeleportToPlaceInstance(game.PlaceId, game.JobId, LP)
-                    end)
-                end
-            end
-
-            if ok then
-                _G.RejoinTriggered = false
-                RejoinSnapshotClear()
-                return
-            end
-
-            warn(string.format("[PROJECTSION][REJOIN] attempt %d failed: %s", attempt, tostring(err)))
-            task.wait(1 + attempt)
+        if #Players:GetPlayers() <= 1 then
+            pcall(function() LP:Kick("\nRejoining...") end)
+            task.wait(0.3)
+            pcall(function() TeleportService:Teleport(game.PlaceId, LP) end)
+        else
+            pcall(function() TeleportService:TeleportToPlaceInstance(game.PlaceId, game.JobId, LP) end)
         end
-
-        warn("[PROJECTSION][REJOIN] all teleport attempts failed, restoring farm state")
-        _G.RejoinTriggered = false
-        RejoinSnapshotRestore()
     end)
 end
 
@@ -459,7 +386,9 @@ task.spawn(function()
     while task.wait(2) do
         if not _G.RejoinTriggered
         and (_G.CourierEarned >= REJOIN_TARGET or _G.PoliceEarned >= REJOIN_TARGET) then
+            _G.RejoinTriggered = true
             RejoinServer()
+            break
         end
     end
 end)
@@ -505,7 +434,7 @@ end
 local function Tween(targetCFrame, keepSit)
     local Char = LP.Character
     local Root = Char and Char:FindFirstChild("HumanoidRootPart")
-    local Hum  = Char and Char:FindFirstChildOfClass("Humanoid")
+    local Hum  = Char and Char:FindFirstChild("Humanoid")
     if not Root or not Hum then return end
     pcall(function()
         local seat = Hum.SeatPart
@@ -717,26 +646,10 @@ task.spawn(function()
         task.wait(1)
         if _G.AutofarmCourier then
             SwitchToCourier()
-
-            local Char
-            local waited = 0
-            repeat
-                Char = LP.Character
-                if Char and Char.Parent then break end
-                if not _G.AutofarmCourier then break end
-                task.wait(0.5)
-                waited = waited + 0.5
-            until waited >= 15
-            if not _G.AutofarmCourier then continue end
-            if not Char or not Char.Parent then
-                warn("[PROJECTSION][COURIER] character unavailable, retrying")
-                continue
-            end
-
-            local Hum  = Char:FindFirstChildOfClass("Humanoid")
-            local Root = Char:FindFirstChild("HumanoidRootPart")
+            local Char = LP.Character or LP.CharacterAdded:Wait()
+            local Hum  = Char:WaitForChild("Humanoid")
+            local Root = Char:WaitForChild("HumanoidRootPart")
             if not (Hum and Root and Hum.Health > 0) then continue end
-
             local BoxTempatAmbil = workspace:FindFirstChild("Livrason")
                                    and workspace.Livrason:FindFirstChild("Take1")
             local TargetBlock, TargetPrompt = GetActivePointEx()
@@ -754,11 +667,8 @@ task.spawn(function()
                         :WaitForChild("TeamChangeRequest")
                         :FireServer("Civilian", 0, 0, 0, "Detector")
                     WaktuKosong = nil
-                    local t0 = os.clock()
-                    while _G.AutofarmCourier and (os.clock() - t0) < 20 do
-                        if LP.Team and LP.Team.Name == "Civilian" then break end
-                        task.wait(1)
-                    end
+                    repeat task.wait(1)
+                    until (LP.Team and LP.Team.Name == "Civilian") or not _G.AutofarmCourier
                     task.wait(15)
                     continue
                 end
@@ -1180,16 +1090,15 @@ local function RequestPoliceJob()
             if Event then Event:FireServer("Police", 0, 0, 1428858969, "Detector") task.wait(2) end
         end
         local Character = LP.Character
-        local t0 = os.clock()
-        while _G.AutoPoliceEnabled and (os.clock() - t0) < 15 do
-            if Character and Character.Parent and Character:FindFirstChildOfClass("Humanoid")
-               and Character:FindFirstChildOfClass("Humanoid").Health > 0 then break end
+        while not Character or not Character.Parent or not Character:FindFirstChildOfClass("Humanoid")
+            or Character:FindFirstChildOfClass("Humanoid").Health <= 0 do
+            if not _G.AutoPoliceEnabled then break end
             task.wait(0.25)
             Character = LP.Character
         end
         NeedJobRefresh = false
-        if Character and Character.Parent then
-            local HRP = Character:FindFirstChild("HumanoidRootPart")
+        if Character then
+            local HRP = Character:WaitForChild("HumanoidRootPart", 10)
             if HRP then
                 SafePoliceTeleport(CFrame.new(2839.58398, 3.48455882, -838.377747, 0.999973476, -2.63135558e-08, 0.00728388596, 2.71063172e-08, 1, -1.08738945e-07, -0.00728388596, 1.08933499e-07, 0.999973476))
                 UnanchorAll()
@@ -1383,7 +1292,6 @@ end
 if LP.Character then setupCharacterDied(LP.Character) end
 table.insert(ActiveConnections, LP.CharacterAdded:Connect(function(char)
     setupCharacterDied(char)
-    _G.RejoinTriggered = false
     if _G.AutoPoliceEnabled and NeedJobRefresh and not RequestingJob then
         NeedJobRefresh = false
         task.wait(3)
@@ -2349,17 +2257,18 @@ local Wind = loadstring(game:HttpGet(
 
 _G._wallStart = os.time()
 
-local Config     = nil
-local cfgReady   = false
-local saveQueued = false
+local CONFIG_NAME   = "Projectsion_" .. tostring(game.PlaceId)
+local ConfigLog     = {}
+local Config        = nil
+local ConfigReady   = false
+local ConfigDirty   = false
 
-local function queueSave()
-    if not cfgReady or saveQueued or not Config then return end
-    saveQueued = true
-    task.delay(1, function()
-        saveQueued = false
-        pcall(function() Config:Save() end)
-    end)
+local function cfgLog(msg)
+    local line = string.format("[%s] %s", os.date("%H:%M:%S"), msg)
+    ConfigLog[#ConfigLog + 1] = line
+    if #ConfigLog > 40 then table.remove(ConfigLog, 1) end
+    warn("[PROJECTSION][CONFIG] " .. line)
+    pcall(function() if _G.__cfgLogParagraph then _G.__cfgLogParagraph:SetDesc(table.concat(ConfigLog, "\n", math.max(1, #ConfigLog - 7))) end end)
 end
 
 local Window = Wind:CreateWindow({
@@ -2377,75 +2286,89 @@ local Window = Wind:CreateWindow({
     },
 })
 
+pcall(function()
+    Config = Window.ConfigManager:CreateConfig(CONFIG_NAME)
+end)
+
+local function reg(flag, element)
+    if Config and element then
+        local ok, err = pcall(function() Config:Register(flag, element) end)
+        if not ok then cfgLog("register failed: " .. flag .. " | " .. tostring(err)) end
+    end
+    return element
+end
+
+local function markDirty() if ConfigReady then ConfigDirty = true end end
+
 local CourierTab = Window:Tab({ Title = "Courier", Icon = "package" })
 
-local courierToggle = CourierTab:Toggle({
+reg("CourierToggle", CourierTab:Toggle({
     Title   = "Auto Courier",
     Default = false,
     Callback = function(state)
         _G.AutofarmCourier = state
         updateBlackScreen()
-        queueSave()
+        markDirty()
     end,
-})
+}))
 
-local courierMin = CourierTab:Slider({
+reg("CourierMin", CourierTab:Slider({
     Title     = "Min Speed",
     Value     = { Min = 50, Max = 500, Default = 150 },
     Increment = 1,
-    Callback  = function(v) _G.CourierSpeedMin = v queueSave() end,
-})
+    Callback  = function(v) _G.CourierSpeedMin = v markDirty() end,
+}))
 
-local courierMax = CourierTab:Slider({
+reg("CourierMax", CourierTab:Slider({
     Title     = "Max Speed",
     Value     = { Min = 50, Max = 500, Default = 330 },
     Increment = 1,
-    Callback  = function(v) _G.CourierSpeedMax = v queueSave() end,
-})
+    Callback  = function(v) _G.CourierSpeedMax = v markDirty() end,
+}))
 
-local courierSit = CourierTab:Slider({
+reg("CourierSit", CourierTab:Slider({
     Title     = "Sit Delay",
     Value     = { Min = 0, Max = 10, Default = 1 },
     Increment = 1,
-    Callback  = function(v) _G.CourierSitDelay = v queueSave() end,
-})
+    Callback  = function(v) _G.CourierSitDelay = v markDirty() end,
+}))
 
-local courierWalk = CourierTab:Slider({
+reg("CourierWalk", CourierTab:Slider({
     Title     = "Walk Delay",
     Value     = { Min = 0, Max = 10, Default = 2 },
     Increment = 1,
-    Callback  = function(v) _G.CourierWalkDelay = v queueSave() end,
-})
+    Callback  = function(v) _G.CourierWalkDelay = v markDirty() end,
+}))
 
 local BaristaTab = Window:Tab({ Title = "Barista", Icon = "coffee" })
 
-local baristaToggle = BaristaTab:Toggle({
+reg("BaristaToggle", BaristaTab:Toggle({
     Title   = "Auto Barista",
     Default = false,
     Callback = function(state)
         _G.AutoFarmBarista = state
         updateBlackScreen()
-        queueSave()
+        markDirty()
     end,
-})
+}))
 
-local baristaMin = BaristaTab:Slider({
+reg("BaristaMin", BaristaTab:Slider({
     Title     = "Min Speed",
     Value     = { Min = 50, Max = 500, Default = 200 },
     Increment = 1,
-    Callback  = function(v) _G.BaristaSpeedMin = v queueSave() end,
-})
+    Callback  = function(v) _G.BaristaSpeedMin = v markDirty() end,
+}))
 
-local baristaMax = BaristaTab:Slider({
+reg("BaristaMax", BaristaTab:Slider({
     Title     = "Max Speed",
     Value     = { Min = 50, Max = 500, Default = 380 },
     Increment = 1,
-    Callback  = function(v) _G.BaristaSpeedMax = v queueSave() end,
-})
+    Callback  = function(v) _G.BaristaSpeedMax = v markDirty() end,
+}))
 
 local PoliceTab = Window:Tab({ Title = "Police", Icon = "shield" })
 
-local policeToggle = PoliceTab:Toggle({
+reg("PoliceToggle", PoliceTab:Toggle({
     Title   = "Auto Police",
     Default = false,
     Callback = function(state)
@@ -2454,55 +2377,55 @@ local policeToggle = PoliceTab:Toggle({
         if state and not RequestingJob then
             task.spawn(RequestPoliceJob)
         end
-        queueSave()
+        markDirty()
     end,
-})
+}))
 
-local policeMin = PoliceTab:Slider({
+reg("PoliceMin", PoliceTab:Slider({
     Title     = "Teleport Speed Min",
     Value     = { Min = 50, Max = 600, Default = 200 },
     Increment = 1,
-    Callback  = function(v) AutoPoliceConfig.TeleportSpeed.min = v queueSave() end,
-})
+    Callback  = function(v) AutoPoliceConfig.TeleportSpeed.min = v markDirty() end,
+}))
 
-local policeMax = PoliceTab:Slider({
+reg("PoliceMax", PoliceTab:Slider({
     Title     = "Teleport Speed Max",
     Value     = { Min = 50, Max = 600, Default = 300 },
     Increment = 1,
-    Callback  = function(v) AutoPoliceConfig.TeleportSpeed.max = v queueSave() end,
-})
+    Callback  = function(v) AutoPoliceConfig.TeleportSpeed.max = v markDirty() end,
+}))
 
 local RideTab = Window:Tab({ Title = "RideGO", Icon = "car" })
 
-local rideToggle = RideTab:Toggle({
+reg("RideToggle", RideTab:Toggle({
     Title   = "RideGO",
     Default = false,
     Callback = function(state)
         if state then StartRideGO() else StopRideGO() end
-        queueSave()
+        markDirty()
     end,
-})
+}))
 
-local rideMin = RideTab:Slider({
+reg("RideMin", RideTab:Slider({
     Title     = "Min Speed",
     Value     = { Min = 30, Max = 230, Default = 70 },
     Increment = 1,
-    Callback  = function(v) rgState.MinSpeed = v queueSave() end,
-})
+    Callback  = function(v) rgState.MinSpeed = v markDirty() end,
+}))
 
-local rideMax = RideTab:Slider({
+reg("RideMax", RideTab:Slider({
     Title     = "Max Speed",
     Value     = { Min = 30, Max = 230, Default = 95 },
     Increment = 1,
-    Callback  = function(v) rgState.MaxSpeed = v queueSave() end,
-})
+    Callback  = function(v) rgState.MaxSpeed = v markDirty() end,
+}))
 
 local vehicleDropdown = RideTab:Dropdown({
     Title    = "Vehicle",
     Values   = { "Fetching..." },
     Default  = "Fetching...",
     Callback = function(v)
-        if v ~= "Fetching..." then rgState.SelectedCar = v queueSave() end
+        if v ~= "Fetching..." then rgState.SelectedCar = v end
     end,
 })
 
@@ -2519,33 +2442,19 @@ end)
 
 local WebhookTab = Window:Tab({ Title = "Webhook", Icon = "link" })
 
-local webhookToggle = WebhookTab:Toggle({
+reg("WebhookToggle", WebhookTab:Toggle({
     Title   = "Auto Webhook",
     Default = false,
-    Callback = function(state) _G.AutoWebhook = state queueSave() end,
-})
+    Callback = function(state) _G.AutoWebhook = state markDirty() end,
+}))
 
-local webhookInput = WebhookTab:Input({
+reg("WebhookURL", WebhookTab:Input({
     Title       = "Webhook URL",
     Placeholder = "https://discord.com/api/webhooks/...",
-    Callback    = function(v) _G.WebhookURL = v queueSave() end,
-})
+    Callback    = function(v) _G.WebhookURL = v markDirty() end,
+}))
 
 local MiscTab = Window:Tab({ Title = "Misc", Icon = "settings" })
-
-MiscTab:Button({
-    Title    = "Save Config",
-    Callback = function()
-        if Config then pcall(function() Config:Save() end) end
-    end,
-})
-
-MiscTab:Button({
-    Title    = "Load Config",
-    Callback = function()
-        if Config then pcall(function() Config:Load() end) end
-    end,
-})
 
 MiscTab:Button({
     Title    = "Rejoin Server",
@@ -2556,6 +2465,43 @@ MiscTab:Button({
     Title    = "Toggle Blackscreen",
     Callback = function()
         BlackScreen.Enabled = not BlackScreen.Enabled
+    end,
+})
+
+reg("AutoExecute", MiscTab:Toggle({
+    Title   = "Auto Execute",
+    Default = getgenv().__PROJECTSION_AUTOEXEC == true,
+    Callback = function(state)
+        getgenv().__PROJECTSION_AUTOEXEC = state
+        if state then
+            local ok = queueSelf()
+            cfgLog("auto execute on | queued: " .. tostring(ok))
+        else
+            cfgLog("auto execute off")
+        end
+        markDirty()
+    end,
+}))
+
+local ConfigTab = Window:Tab({ Title = "Config", Icon = "save" })
+
+_G.__cfgLogParagraph = ConfigTab:Paragraph({ Title = "Config Log", Desc = "waiting..." })
+
+ConfigTab:Button({
+    Title    = "Save Config",
+    Callback = function()
+        if not Config then cfgLog("save failed: config manager unavailable") return end
+        local ok, err = pcall(function() Config:Save() end)
+        cfgLog(ok and ("saved: " .. CONFIG_NAME) or ("save failed: " .. tostring(err)))
+    end,
+})
+
+ConfigTab:Button({
+    Title    = "Load Config",
+    Callback = function()
+        if not Config then cfgLog("load failed: config manager unavailable") return end
+        local ok, err = pcall(function() Config:Load() end)
+        cfgLog(ok and ("loaded: " .. CONFIG_NAME) or ("load failed: " .. tostring(err)))
     end,
 })
 
@@ -2576,35 +2522,31 @@ task.spawn(function()
 end)
 
 task.spawn(function()
-    task.wait(3.5)
-    local ok = pcall(function()
-        Config = Window.ConfigManager:CreateConfig("Autofarm")
-        Config:Register("courierToggle",  courierToggle)
-        Config:Register("courierMin",     courierMin)
-        Config:Register("courierMax",     courierMax)
-        Config:Register("courierSit",     courierSit)
-        Config:Register("courierWalk",    courierWalk)
-        Config:Register("baristaToggle",  baristaToggle)
-        Config:Register("baristaMin",     baristaMin)
-        Config:Register("baristaMax",     baristaMax)
-        Config:Register("policeToggle",   policeToggle)
-        Config:Register("policeMin",      policeMin)
-        Config:Register("policeMax",      policeMax)
-        Config:Register("rideToggle",     rideToggle)
-        Config:Register("rideMin",        rideMin)
-        Config:Register("rideMax",        rideMax)
-        Config:Register("rideVehicle",    vehicleDropdown)
-        Config:Register("webhookToggle",  webhookToggle)
-        Config:Register("webhookInput",   webhookInput)
-    end)
-    if not ok or not Config then
-        warn("[PROJECTSION] ConfigManager unavailable")
-        return
+    task.wait(3)
+    if Config then
+        local exists = false
+        pcall(function()
+            local all = Window.ConfigManager:AllConfigs()
+            for _, n in ipairs(all) do if n == CONFIG_NAME then exists = true end end
+        end)
+        if exists then
+            local ok, err = pcall(function() Config:Load() end)
+            cfgLog(ok and ("auto loaded: " .. CONFIG_NAME) or ("auto load failed: " .. tostring(err)))
+        else
+            cfgLog("no saved config, using defaults")
+        end
+    else
+        cfgLog("config manager unavailable in this WindUI build")
     end
-    pcall(function() Config:Load() end)
-    task.wait(0.5)
-    cfgReady = true
-    pcall(function() Config:Save() end)
+    ConfigReady = true
+    while true do
+        task.wait(5)
+        if ConfigDirty and Config then
+            ConfigDirty = false
+            local ok, err = pcall(function() Config:Save() end)
+            cfgLog(ok and "auto saved" or ("auto save failed: " .. tostring(err)))
+        end
+    end
 end)
 
 warn("[PROJECTSION] Loaded.")
