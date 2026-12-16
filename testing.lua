@@ -94,7 +94,7 @@ local Workspace         = game:GetService("Workspace")
 local TeleportService   = game:GetService("TeleportService")
 local VIM               = game:GetService("VirtualInputManager")
 
-local AUTOEXEC_URL = "https://raw.githubusercontent.com/YourUser/YourRepo/main/Projectsion_Courier.lua"
+local AUTOEXEC_URL = "https://raw.githubusercontent.com/luxxidroblox-code/myscript.lua/refs/heads/main/testing.lua"
 
 local queueTeleport = queue_on_teleport
     or (syn and syn.queue_on_teleport)
