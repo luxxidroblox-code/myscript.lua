@@ -107,6 +107,14 @@ local function queueSelf()
     return pcall(queueTeleport, payload)
 end
 
+getgenv().__PROJECTSION_AUTOEXEC = getgenv().__PROJECTSION_AUTOEXEC == nil and true or getgenv().__PROJECTSION_AUTOEXEC
+
+if getgenv().__PROJECTSION_AUTOEXEC then queueSelf() end
+
+Players.LocalPlayer.OnTeleport:Connect(function()
+    if getgenv().__PROJECTSION_AUTOEXEC then queueSelf() end
+end)
+
 local CourierSettings = require(ReplicatedStorage:WaitForChild("Delivery System"):WaitForChild("Settings"))
 local MachinePrompt   = workspace.BaristaJob.Interactions.MachinePart.MachinePart.MachinePrompt
 local RegisterPrompt  = workspace.BaristaJob.Interactions.RegisterPart.RegisterPart.RegisterPrompt
