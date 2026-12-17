@@ -7,7 +7,8 @@ getgenv().__LUXXID_ADONIS_BYPASSED = true
 
 local DEBUG = false
 
-local hadIdentity = type(setthreadidentity) == "function"
+local hadIdentity = type(
+setthreadidentity) == "function"
 if hadIdentity then pcall(setthreadidentity, 2) end
 
 local hookedDetect = false
@@ -2259,9 +2260,17 @@ task.spawn(function()
     rgFetchOwnedVehicles()
 end)
 
-local Wind = loadstring(game:HttpGet(
-    "https://raw.githubusercontent.com/Footagesus/WindUI/main/dist/main.lua"
-))()
+local Wind
+do
+    local UI_URL = "https://raw.githubusercontent.com/luxxidroblox-code/myscript.lua/refs/heads/main/projectsionloader.lua"
+    local ok, lib = pcall(function() return loadstring(game:HttpGet(UI_URL))() end)
+    if ok and type(lib) == "table" then
+        Wind = lib
+    else
+        warn("[PROJECTSION] custom UI failed to load, using WindUI: " .. tostring(lib))
+        Wind = loadstring(game:HttpGet("https://raw.githubusercontent.com/Footagesus/WindUI/main/dist/main.lua"))()
+    end
+end
 
 _G._wallStart = os.time()
 
@@ -2491,6 +2500,16 @@ reg("AutoExecute", MiscTab:Toggle({
     end,
 }))
 
+reg("UITransparency", MiscTab:Slider({
+    Title     = "UI Transparency",
+    Value     = { Min = 0, Max = 70, Default = 22 },
+    Increment = 1,
+    Callback  = function(v)
+        pcall(function() Window:SetTransparency(v / 100) end)
+        markDirty()
+    end,
+}))
+
 local ConfigTab = Window:Tab({ Title = "Config", Icon = "save" })
 
 _G.__cfgLogParagraph = ConfigTab:Paragraph({ Title = "Config Log", Desc = "waiting..." })
@@ -2514,6 +2533,41 @@ ConfigTab:Button({
 })
 
 local StatsTab = Window:Tab({ Title = "Stats", Icon = "bar-chart-2" })
+
+do
+    local rateChart = nil
+    if type(StatsTab.Chart) == "function" then
+        local okChart, chart = pcall(function()
+            return StatsTab:Chart({
+                Title     = "Earning per hour (live)",
+                Height    = 150,
+                MaxPoints = 36,
+                Format    = function(v) return formatRP(math.floor(v + 0.5)) .. "/h" end,
+            })
+        end)
+        if okChart then rateChart = chart end
+    end
+    if rateChart then
+        task.spawn(function()
+            local samples = {}
+            while true do
+                task.wait(5)
+                local now = os.clock()
+                samples[#samples + 1] = { t = now, e = _G.TotalEarning or 0 }
+                while #samples > 1 and now - samples[1].t > 120 do table.remove(samples, 1) end
+                local first = samples[1]
+                local span = now - first.t
+                local rate = 0
+                if span >= 5 then rate = math.max(0, ((_G.TotalEarning or 0) - first.e) / span * 3600) end
+                local active = getActiveSeconds()
+                pcall(function() rateChart:Push(rate) end)
+                pcall(function()
+                    rateChart:SetReference(active >= 60 and ((_G.TotalEarning or 0) / active * 3600) or nil)
+                end)
+            end
+        end)
+    end
+end
 
 statTimer   = StatsTab:Paragraph({ Title = "Session Timer",  Desc = "00:00:00" })
 statRPH     = StatsTab:Paragraph({ Title = "Earning / Hour", Desc = "—" })
@@ -2555,6 +2609,11 @@ task.spawn(function()
             cfgLog(ok and "auto saved" or ("auto save failed: " .. tostring(err)))
         end
     end
+end)
+
+pcall(function() Window:SelectTab(1) end)
+pcall(function()
+    Wind:Notify({ Title = "Projectsion", Content = "Loaded. Config auto-loads in a few seconds.", Type = "success", Duration = 4 })
 end)
 
 warn("[PROJECTSION] Loaded.")
