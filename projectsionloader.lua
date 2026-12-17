@@ -1396,13 +1396,20 @@ function Library:CreateWindow(cfg)
     local body = create("CanvasGroup", {
         Name = "Body",
         Size = UDim2.fromScale(1, 1),
-        BackgroundColor3 = WHITE,
-        BackgroundTransparency = glass,
+        BackgroundTransparency = 1,
         BorderSizePixel = 0,
         GroupTransparency = 1,
         ZIndex = 1,
     }, root)
     corner(body, 16)
+    local bg = create("Frame", {
+        Name = "Bg",
+        Size = UDim2.fromScale(1, 1),
+        BackgroundColor3 = WHITE,
+        BackgroundTransparency = glass,
+        BorderSizePixel = 0,
+        ZIndex = 0,
+    }, body)
     create("UIGradient", {
         Rotation = 125,
         Color = ColorSequence.new({
@@ -1410,7 +1417,7 @@ function Library:CreateWindow(cfg)
             ColorSequenceKeypoint.new(0.55, Color3.fromRGB(48, 9, 21)),
             ColorSequenceKeypoint.new(1, Color3.fromRGB(22, 4, 10)),
         }),
-    }, body)
+    }, bg)
 
     local border = create("Frame", {
         Size = UDim2.new(1, -2, 1, -2),
@@ -1719,7 +1726,7 @@ function Library:CreateWindow(cfg)
 
     function Window:SetTransparency(v)
         glass = math.clamp(tonumber(v) or glass, 0, 0.9)
-        tween(body, 0.2, { BackgroundTransparency = glass })
+        tween(bg, 0.2, { BackgroundTransparency = glass })
     end
 
     function Window:Notify(c)
