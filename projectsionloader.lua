@@ -1449,22 +1449,27 @@ function Library:CreateWindow(cfg)
     }, body)
     local dragHandle = hitButton(header, { ZIndex = 5 })
     local mark = create("Frame", {
-        Position = UDim2.fromOffset(14, 11),
-        Size = UDim2.fromOffset(24, 24),
+        Position = UDim2.fromOffset(14, 9),
+        Size = UDim2.fromOffset(28, 28),
         BackgroundColor3 = WHITE,
         BorderSizePixel = 0,
         ZIndex = 6,
     }, header)
-    corner(mark, 8)
+    corner(mark, 9)
     create("UIGradient", { Rotation = 45, Color = ColorSequence.new(Theme.AccentHi, Theme.AccentLo) }, mark)
-    local markIcon = makeIcon(mark, "zap", 14, WHITE)
-    markIcon.Root.AnchorPoint = Vector2.new(0.5, 0.5)
-    markIcon.Root.Position = UDim2.fromScale(0.5, 0.5)
+    label(mark, {
+        Text = "P",
+        Font = Enum.Font.GothamBlack,
+        TextSize = 19,
+        Size = UDim2.fromScale(1, 1),
+        TextXAlignment = CENTER,
+        ZIndex = 7,
+    })
     label(header, {
         Text = tostring(cfg.Title or "Projectsion"),
         Font = FONT_B,
         TextSize = 15,
-        Position = UDim2.fromOffset(46, 7),
+        Position = UDim2.fromOffset(52, 7),
         Size = UDim2.new(1, -130, 0, 18),
         ZIndex = 6,
     })
@@ -1472,7 +1477,7 @@ function Library:CreateWindow(cfg)
         Text = tostring(cfg.SubTitle or ""),
         TextSize = 11,
         TextColor3 = Theme.Faint,
-        Position = UDim2.fromOffset(46, 25),
+        Position = UDim2.fromOffset(52, 25),
         Size = UDim2.new(1, -130, 0, 14),
         ZIndex = 6,
     })
@@ -1572,30 +1577,39 @@ function Library:CreateWindow(cfg)
     corner(chip, 10)
     local avatar = create("Frame", {
         AnchorPoint = compact and Vector2.new(0.5, 0.5) or Vector2.new(0, 0.5),
-        Position = compact and UDim2.fromScale(0.5, 0.5) or UDim2.new(0, 7, 0.5, 0),
-        Size = UDim2.fromOffset(26, 26),
+        Position = compact and UDim2.fromScale(0.5, 0.5) or UDim2.new(0, 6, 0.5, 0),
+        Size = UDim2.fromOffset(30, 30),
         BackgroundColor3 = WHITE,
         BorderSizePixel = 0,
     }, chip)
-    corner(avatar, 13)
+    corner(avatar, 15)
     create("UIGradient", { Rotation = 45, Color = ColorSequence.new(Theme.AccentHi, Theme.AccentLo) }, avatar)
-    label(avatar, {
-        Text = string.upper(string.sub(LP.DisplayName, 1, 1)),
-        Font = FONT_B,
-        TextSize = 13,
+    stroke(avatar, WHITE, 0.55, 1.5)
+    local avatarImg = create("ImageLabel", {
         Size = UDim2.fromScale(1, 1),
-        TextXAlignment = CENTER,
-    })
+        BackgroundTransparency = 1,
+        BorderSizePixel = 0,
+        Image = "rbxthumb://type=AvatarHeadShot&id=" .. tostring(LP.UserId) .. "&w=150&h=150",
+        ScaleType = Enum.ScaleType.Crop,
+        ZIndex = 2,
+    }, avatar)
+    corner(avatarImg, 15)
+    task.spawn(function()
+        local ok, content, ready = pcall(function()
+            return Players:GetUserThumbnailAsync(LP.UserId, Enum.ThumbnailType.HeadShot, Enum.ThumbnailSize.Size150x150)
+        end)
+        if ok and ready and content and avatarImg.Parent then avatarImg.Image = content end
+    end)
     if not compact then
         label(chip, {
             Text = LP.DisplayName,
-            Position = UDim2.fromOffset(40, 4),
-            Size = UDim2.new(1, -46, 0, 16),
+            Position = UDim2.fromOffset(44, 4),
+            Size = UDim2.new(1, -50, 0, 16),
             TextSize = 12,
             TextTruncate = Enum.TextTruncate.AtEnd,
         })
         local live = create("Frame", {
-            Position = UDim2.fromOffset(40, 24),
+            Position = UDim2.fromOffset(44, 24),
             Size = UDim2.fromOffset(6, 6),
             BackgroundColor3 = Theme.Good,
             BorderSizePixel = 0,
@@ -1603,8 +1617,8 @@ function Library:CreateWindow(cfg)
         corner(live, 3)
         label(chip, {
             Text = "Running",
-            Position = UDim2.fromOffset(52, 19),
-            Size = UDim2.new(1, -58, 0, 16),
+            Position = UDim2.fromOffset(56, 19),
+            Size = UDim2.new(1, -62, 0, 16),
             TextSize = 11,
             TextColor3 = Theme.Faint,
         })
@@ -1643,9 +1657,14 @@ function Library:CreateWindow(cfg)
     }, ball)
     corner(ring, 60)
     local ringStroke = stroke(ring, Theme.AccentHi, 0.3, 2)
-    local ballIcon = makeIcon(ball, "zap", 22, WHITE)
-    ballIcon.Root.AnchorPoint = Vector2.new(0.5, 0.5)
-    ballIcon.Root.Position = UDim2.fromScale(0.5, 0.5)
+    label(ball, {
+        Text = "P",
+        Font = Enum.Font.GothamBlack,
+        TextSize = 28,
+        Size = UDim2.fromScale(1, 1),
+        TextXAlignment = CENTER,
+        ZIndex = 301,
+    })
 
     local ballPos = Vector2.new(vp.X - BALL / 2 - 6, math.floor(vp.Y * 0.42))
     ball.Position = UDim2.fromOffset(ballPos.X, ballPos.Y)
