@@ -1,5 +1,5 @@
 if not game:IsLoaded() then game.Loaded:Wait() end
-task.wait(13)
+task.wait(1)
 
 if not getgenv() then return end
 if getgenv().__LUXXID_ADONIS_BYPASSED then return end
@@ -7,7 +7,8 @@ getgenv().__LUXXID_ADONIS_BYPASSED = true
 
 local DEBUG = false
 
-local hadIdentity = type(setthreadidentity) == "function"
+local hadIdentity = type(
+setthreadidentity) == "function"
 if hadIdentity then pcall(setthreadidentity, 2) end
 
 local hookedDetect = false
@@ -129,8 +130,8 @@ local TAKE_BOX_CFRAME = CFrame.new(-5105.61182, 4.48948574, -3758.98267)
 local TAKE_PROMPT     = workspace:WaitForChild("Livrason"):WaitForChild("Take1"):WaitForChild("Take"):WaitForChild("ProximityPrompt")
 
 _G.AutofarmCourier      = false
-_G.CourierSpeedMin      = 200
-_G.CourierSpeedMax      = 500
+_G.CourierSpeedMin      = 150
+_G.CourierSpeedMax      = 330
 _G.CourierSitDelay      = 1
 _G.CourierWalkDelay     = 2
 _G.AutoFarmBarista      = false
@@ -439,93 +440,78 @@ local function SwitchToCourier()
     end
 end
 
-local function SafeCourierTeleport(targetCFrame, keepSit)
-    if not _G.AutofarmCourier then return end
-    local Character = LP.Character
-    local Humanoid  = Character and Character:FindFirstChildOfClass("Humanoid")
-    local HRP       = Character and Character:FindFirstChild("HumanoidRootPart")
-    if not Humanoid or not HRP then return end
-
-    local ok = pcall(function()
-        local destCFrame = targetCFrame + Vector3.new(0, 1.5, 0)
-
-        if Humanoid.SeatPart then
-            local seat = Humanoid.SeatPart
+local function Tween(targetCFrame, keepSit)
+    local Char = LP.Character
+    local Root = Char and Char:FindFirstChild("HumanoidRootPart")
+    local Hum  = Char and Char:FindFirstChild("Humanoid")
+    if not Root or not Hum then return end
+    pcall(function()
+        local seat = Hum.SeatPart
+        if seat then
             local weld = seat:FindFirstChild("SeatWeld")
             if weld then weld:Destroy() end
-            Humanoid.Sit = false
-            task.wait(0.1)
         end
-
-        Humanoid:SetStateEnabled(Enum.HumanoidStateType.Seated, true)
-        if not Humanoid.Sit then
-            local attempts = 0
-            while not Humanoid.Sit and _G.AutofarmCourier and attempts < 3 do
-                Humanoid.Sit = true
-                task.wait(0.2)
-                attempts = attempts + 1
-            end
+        Hum.Sit = false
+        Hum:SetStateEnabled(Enum.HumanoidStateType.Seated, true)
+        local attempts = 0
+        while not Hum.Sit and _G.AutofarmCourier and attempts < 3 do
+            Hum.Sit = true
             task.wait(0.2)
+            attempts = attempts + 1
         end
-
-        for _, part in ipairs(Character:GetDescendants()) do
+        task.wait(0.2)
+        local sitDelay = tonumber(_G.CourierSitDelay) or 0
+        if sitDelay > 0 and _G.AutofarmCourier then task.wait(sitDelay) end
+    end)
+    if Char then
+        for _, part in ipairs(Char:GetDescendants()) do
             if part:IsA("BasePart") then pcall(function() part.Anchored = false end) end
         end
-
-        local currentPos = HRP.Position
-        local targetPos  = destCFrame.Position
-        local distance   = (targetPos - currentPos).Magnitude
-        local minSpd     = tonumber(_G.CourierSpeedMin) or 200
-        local maxSpd     = tonumber(_G.CourierSpeedMax) or 500
-        if minSpd > maxSpd then minSpd, maxSpd = maxSpd, minSpd end
-        local speed      = minSpd + math.random() * (maxSpd - minSpd)
-        local duration   = distance / math.max(speed, 1)
-
-        if duration > 0 then
-            HRP.Anchored = false
-            local startTime = os.clock()
-            while os.clock() - startTime < duration do
-                if not _G.AutofarmCourier then break end
-                local alpha = math.clamp((os.clock() - startTime) / duration, 0, 1)
-                pcall(function()
-                    HRP.Velocity    = Vector3.new(0, 0, 0)
-                    HRP.RotVelocity = Vector3.new(0, 0, 0)
-                    HRP.CFrame      = CFrame.new(currentPos:Lerp(targetPos, alpha)) * destCFrame.Rotation
-                end)
-                RunService.Heartbeat:Wait()
-            end
-            pcall(function() HRP.CFrame = destCFrame end)
-        else
-            Character:PivotTo(destCFrame)
-        end
-
-        pcall(function()
-            HRP.Velocity    = Vector3.new(0, 0, 0)
-            HRP.RotVelocity = Vector3.new(0, 0, 0)
-        end)
-
-        if not keepSit then
-            Humanoid.Sit = false
-            Humanoid:SetStateEnabled(Enum.HumanoidStateType.Seated, false)
-            task.wait(0.15)
-            Humanoid.Jump = true
-            task.wait(0.1)
-            for _, part in ipairs(Character:GetDescendants()) do
-                if part:IsA("BasePart") then pcall(function() part.Anchored = false end) end
-            end
-        end
-    end)
-
-    if not ok then
-        pcall(function()
-            local c = LP.Character
-            if c then c:PivotTo(targetCFrame) end
-        end)
     end
-end
-
-local function Tween(targetCFrame, keepSit)
-    SafeCourierTeleport(targetCFrame, keepSit)
+    local currentPos = Root.Position
+    local targetPos  = targetCFrame.Position
+    local distance   = (targetPos - currentPos).Magnitude
+    local minSpd     = tonumber(_G.CourierSpeedMin) or 150
+    local maxSpd     = tonumber(_G.CourierSpeedMax) or 330
+    if minSpd > maxSpd then minSpd, maxSpd = maxSpd, minSpd end
+    local speed      = minSpd + math.random() * (maxSpd - minSpd)
+    local duration   = distance / math.max(speed, 1)
+    if duration > 0 then
+        local gyro     = Instance.new("BodyGyro")
+        gyro.MaxTorque = Vector3.new(1e6, 1e6, 1e6)
+        gyro.P         = 1e5
+        gyro.D         = 500
+        gyro.CFrame    = targetCFrame
+        gyro.Parent    = Root
+        Root.Anchored  = false
+        local startTime = os.clock()
+        while os.clock() - startTime < duration do
+            if not _G.AutofarmCourier then break end
+            local alpha = math.clamp((os.clock() - startTime) / duration, 0, 1)
+            pcall(function()
+                Root.Velocity    = Vector3.new(0, 0, 0)
+                Root.RotVelocity = Vector3.new(0, 0, 0)
+                Root.CFrame      = CFrame.new(currentPos:Lerp(targetPos, alpha)) * targetCFrame.Rotation
+                gyro.CFrame      = targetCFrame
+            end)
+            RunService.Heartbeat:Wait()
+        end
+        pcall(function() Root.CFrame = targetCFrame end)
+        gyro:Destroy()
+    else
+        Char:PivotTo(targetCFrame)
+    end
+    pcall(function()
+        Root.Velocity    = Vector3.new(0, 0, 0)
+        Root.RotVelocity = Vector3.new(0, 0, 0)
+    end)
+    if not keepSit then
+        Hum.Sit = false
+        Hum:SetStateEnabled(Enum.HumanoidStateType.Seated, false)
+        task.wait(0.15)
+        Hum.Jump = true
+        task.wait(0.1)
+    end
 end
 
 local function AutoEquipBox()
@@ -2276,12 +2262,32 @@ end)
 
 local Wind
 do
-    local UI_URL = "https://raw.githubusercontent.com/luxxidroblox-code/myscript.lua/refs/heads/main/projectsionloader.lua"
-    local ok, lib = pcall(function() return loadstring(game:HttpGet(UI_URL))() end)
-    if ok and type(lib) == "table" then
-        Wind = lib
-    else
-        warn("[PROJECTSION] custom UI failed to load, using WindUI: " .. tostring(lib))
+    local UI_URL = "https://raw.githubusercontent.com/luxxidroblox-code/myscript.lua/refs/heads/main/Projectsionloader.lua"
+    local lastErr = "unknown error"
+    _G.__ProjectsionUIError = nil
+    for attempt = 1, 3 do
+        local ok, res = pcall(function()
+            local src = game:HttpGet(UI_URL .. "?v=" .. tostring(os.time()) .. attempt)
+            if type(src) ~= "string" or #src < 2000 then
+                error("download failed or too small: " .. tostring(src):sub(1, 60), 0)
+            end
+            if not src:find("function Library:CreateWindow", 1, true) then
+                error("that link is not ProjectsionUI.lua (check file name and upload): " .. src:sub(1, 40), 0)
+            end
+            local fn, cerr = loadstring(src)
+            if not fn then error("compile error: " .. tostring(cerr), 0) end
+            return fn()
+        end)
+        if ok and type(res) == "table" then
+            Wind = res
+            break
+        end
+        lastErr = tostring(res)
+        task.wait(1)
+    end
+    if not Wind then
+        _G.__ProjectsionUIError = lastErr
+        warn("[PROJECTSION] custom UI failed to load, using WindUI: " .. lastErr)
         Wind = loadstring(game:HttpGet("https://raw.githubusercontent.com/Footagesus/WindUI/main/dist/main.lua"))()
     end
 end
@@ -2345,14 +2351,14 @@ reg("CourierToggle", CourierTab:Toggle({
 
 reg("CourierMin", CourierTab:Slider({
     Title     = "Min Speed",
-    Value     = { Min = 100, Max = 1000, Default = 200 },
+    Value     = { Min = 50, Max = 500, Default = 150 },
     Increment = 1,
     Callback  = function(v) _G.CourierSpeedMin = v markDirty() end,
 }))
 
 reg("CourierMax", CourierTab:Slider({
     Title     = "Max Speed",
-    Value     = { Min = 100, Max = 1000, Default = 500 },
+    Value     = { Min = 50, Max = 500, Default = 330 },
     Increment = 1,
     Callback  = function(v) _G.CourierSpeedMax = v markDirty() end,
 }))
@@ -2524,6 +2530,8 @@ reg("UITransparency", MiscTab:Slider({
     end,
 }))
 
+if Window.Censor then reg("CensorProfile", Window.Censor) end
+
 local ConfigTab = Window:Tab({ Title = "Config", Icon = "save" })
 
 _G.__cfgLogParagraph = ConfigTab:Paragraph({ Title = "Config Log", Desc = "waiting..." })
@@ -2627,7 +2635,11 @@ end)
 
 pcall(function() Window:SelectTab(1) end)
 pcall(function()
-    Wind:Notify({ Title = "Projectsion", Content = "Loaded. Config auto-loads in a few seconds.", Type = "success", Duration = 4 })
+    if _G.__ProjectsionUIError then
+        Wind:Notify({ Title = "Custom UI failed to load", Content = tostring(_G.__ProjectsionUIError), Duration = 25 })
+    else
+        Wind:Notify({ Title = "Projectsion", Content = "Loaded. Config auto-loads in a few seconds.", Type = "success", Duration = 4 })
+    end
 end)
 
 warn("[PROJECTSION] Loaded.")
