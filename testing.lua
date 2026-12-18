@@ -2262,7 +2262,7 @@ end)
 
 local Wind
 do
-    local UI_URL = "https://raw.githubusercontent.com/luxxidroblox-code/myscript.lua/refs/heads/main/Projectsionloader.lua"
+    local UI_URL = "https://raw.githubusercontent.com/luxxidroblox-code/myscript.lua/refs/heads/main/projectsionloader.lua"
     local lastErr = "unknown error"
     _G.__ProjectsionUIError = nil
     for attempt = 1, 3 do
