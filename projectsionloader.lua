@@ -215,16 +215,6 @@ ICONS["trending-up"] = {
     { { 3, 17 }, { 9, 11 }, { 13, 15 }, { 21, 7 } },
     { { 15, 7 }, { 21, 7 }, { 21, 13 } },
 }
-ICONS.eye = {
-    { { 2, 12 }, { 5, 8.5 }, { 8.5, 6 }, { 12, 5 }, { 15.5, 6 }, { 19, 8.5 }, { 22, 12 }, { 19, 15.5 }, { 15.5, 18 }, { 12, 19 }, { 8.5, 18 }, { 5, 15.5 }, { 2, 12 } },
-    circlePts(12, 12, 3.2, 12),
-}
-ICONS["eye-off"] = {
-    { { 3, 10 }, { 6, 13.5 }, { 9, 15.8 }, { 12, 16.6 }, { 15, 15.8 }, { 18, 13.5 }, { 21, 10 } },
-    { { 6, 13.5 }, { 4.2, 16.5 } },
-    { { 12, 16.6 }, { 12, 19.8 } },
-    { { 18, 13.5 }, { 19.8, 16.5 } },
-}
 ICONS.dot = { circlePts(12, 12, 4, 10) }
 
 local function makeIcon(parent, name, size, color)
@@ -1365,7 +1355,7 @@ function Library:CreateWindow(cfg)
     local W = math.floor(math.max(300, math.min(reqW, vp.X - 24)))
     local H = math.floor(math.max(240, math.min(reqH, vp.Y - 24)))
     local compact = W < 520
-    local SIDE_W = compact and 58 or 158
+    local SIDE_W = compact and 58 or 150
     local HEADER_H, TAB_H, TAB_GAP, FOOT_H = 46, 34, 3, 52
     local glass = math.clamp(tonumber(cfg.Transparency) or 0.22, 0, 0.9)
     local toggleKey = cfg.ToggleKey or Enum.KeyCode.RightShift
@@ -1610,18 +1600,11 @@ function Library:CreateWindow(cfg)
         end)
         if ok and ready and content and avatarImg.Parent then avatarImg.Image = content end
     end)
-    local userIcon = makeIcon(avatar, "user", 18, WHITE)
-    userIcon.Root.AnchorPoint = Vector2.new(0.5, 0.5)
-    userIcon.Root.Position = UDim2.fromScale(0.5, 0.5)
-    userIcon.Root.Visible = false
-
-    local EYE_W = 26
-    local nameLbl, eyeBtn, eyeOpen, eyeClosed
     if not compact then
-        nameLbl = label(chip, {
+        label(chip, {
             Text = LP.DisplayName,
             Position = UDim2.fromOffset(44, 4),
-            Size = UDim2.new(1, -(44 + EYE_W + 12), 0, 16),
+            Size = UDim2.new(1, -50, 0, 16),
             TextSize = 12,
             TextTruncate = Enum.TextTruncate.AtEnd,
         })
@@ -1635,77 +1618,10 @@ function Library:CreateWindow(cfg)
         label(chip, {
             Text = "Running",
             Position = UDim2.fromOffset(56, 19),
-            Size = UDim2.new(1, -(56 + EYE_W + 8), 0, 16),
+            Size = UDim2.new(1, -62, 0, 16),
             TextSize = 11,
             TextColor3 = Theme.Faint,
         })
-        eyeBtn = hitButton(chip, {
-            AnchorPoint = Vector2.new(1, 0.5),
-            Position = UDim2.new(1, -6, 0.5, 0),
-            Size = UDim2.fromOffset(EYE_W, EYE_W),
-            BackgroundColor3 = Theme.BgDeep,
-            BackgroundTransparency = 0.45,
-            ZIndex = 4,
-        })
-        corner(eyeBtn, 8)
-        stroke(eyeBtn, WHITE, 0.9, 1)
-        eyeOpen = makeIcon(eyeBtn, "eye", 15, Theme.Muted)
-        eyeClosed = makeIcon(eyeBtn, "eye-off", 15, Theme.AccentHi)
-        for _, ic in ipairs({ eyeOpen, eyeClosed }) do
-            ic.Root.AnchorPoint = Vector2.new(0.5, 0.5)
-            ic.Root.Position = UDim2.fromScale(0.5, 0.5)
-        end
-        eyeClosed.Root.Visible = false
-    end
-
-    local censorText = string.rep("•", math.clamp(#LP.DisplayName, 4, 10))
-    Window._censored = false
-    local function applyCensor(animate)
-        local c = Window._censored
-        if nameLbl then nameLbl.Text = c and censorText or LP.DisplayName end
-        if eyeOpen then
-            eyeOpen.Root.Visible = not c
-            eyeClosed.Root.Visible = c
-        end
-        if animate then
-            if c then
-                userIcon.Root.Visible = true
-                tween(avatarImg, 0.2, { ImageTransparency = 1 })
-            else
-                userIcon.Root.Visible = false
-                tween(avatarImg, 0.2, { ImageTransparency = 0 })
-            end
-        else
-            avatarImg.ImageTransparency = c and 1 or 0
-            userIcon.Root.Visible = c
-        end
-    end
-    function Window:SetCensored(v)
-        self._censored = v and true or false
-        applyCensor(true)
-    end
-    function Window:IsCensored()
-        return self._censored
-    end
-    Window.Censor = {
-        Type = "Toggle",
-        Get = function() return Window._censored end,
-        Set = function(_, v)
-            Window._censored = v and true or false
-            applyCensor(true)
-        end,
-    }
-    if eyeBtn then
-        eyeBtn.Activated:Connect(function() Window:SetCensored(not Window._censored) end)
-        eyeBtn.MouseEnter:Connect(function()
-            tween(eyeBtn, 0.18, { BackgroundColor3 = Theme.Accent, BackgroundTransparency = 0.25 })
-        end)
-        eyeBtn.MouseLeave:Connect(function()
-            tween(eyeBtn, 0.18, { BackgroundColor3 = Theme.BgDeep, BackgroundTransparency = 0.45 })
-        end)
-    else
-        local avatarHit = hitButton(avatar, { ZIndex = 5 })
-        avatarHit.Activated:Connect(function() Window:SetCensored(not Window._censored) end)
     end
 
     local content = create("Frame", {
