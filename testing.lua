@@ -129,8 +129,8 @@ local TAKE_BOX_CFRAME = CFrame.new(-5105.61182, 4.48948574, -3758.98267)
 local TAKE_PROMPT     = workspace:WaitForChild("Livrason"):WaitForChild("Take1"):WaitForChild("Take"):WaitForChild("ProximityPrompt")
 
 _G.AutofarmCourier      = false
-_G.CourierSpeedMin      = 150
-_G.CourierSpeedMax      = 330
+_G.CourierSpeedMin      = 200
+_G.CourierSpeedMax      = 500
 _G.CourierSitDelay      = 1
 _G.CourierWalkDelay     = 2
 _G.AutoFarmBarista      = false
@@ -439,78 +439,93 @@ local function SwitchToCourier()
     end
 end
 
-local function Tween(targetCFrame, keepSit)
-    local Char = LP.Character
-    local Root = Char and Char:FindFirstChild("HumanoidRootPart")
-    local Hum  = Char and Char:FindFirstChild("Humanoid")
-    if not Root or not Hum then return end
-    pcall(function()
-        local seat = Hum.SeatPart
-        if seat then
+local function SafeCourierTeleport(targetCFrame, keepSit)
+    if not _G.AutofarmCourier then return end
+    local Character = LP.Character
+    local Humanoid  = Character and Character:FindFirstChildOfClass("Humanoid")
+    local HRP       = Character and Character:FindFirstChild("HumanoidRootPart")
+    if not Humanoid or not HRP then return end
+
+    local ok = pcall(function()
+        local destCFrame = targetCFrame + Vector3.new(0, 1.5, 0)
+
+        if Humanoid.SeatPart then
+            local seat = Humanoid.SeatPart
             local weld = seat:FindFirstChild("SeatWeld")
             if weld then weld:Destroy() end
+            Humanoid.Sit = false
+            task.wait(0.1)
         end
-        Hum.Sit = false
-        Hum:SetStateEnabled(Enum.HumanoidStateType.Seated, true)
-        local attempts = 0
-        while not Hum.Sit and _G.AutofarmCourier and attempts < 3 do
-            Hum.Sit = true
+
+        Humanoid:SetStateEnabled(Enum.HumanoidStateType.Seated, true)
+        if not Humanoid.Sit then
+            local attempts = 0
+            while not Humanoid.Sit and _G.AutofarmCourier and attempts < 3 do
+                Humanoid.Sit = true
+                task.wait(0.2)
+                attempts = attempts + 1
+            end
             task.wait(0.2)
-            attempts = attempts + 1
         end
-        task.wait(0.2)
-        local sitDelay = tonumber(_G.CourierSitDelay) or 0
-        if sitDelay > 0 and _G.AutofarmCourier then task.wait(sitDelay) end
-    end)
-    if Char then
-        for _, part in ipairs(Char:GetDescendants()) do
+
+        for _, part in ipairs(Character:GetDescendants()) do
             if part:IsA("BasePart") then pcall(function() part.Anchored = false end) end
         end
-    end
-    local currentPos = Root.Position
-    local targetPos  = targetCFrame.Position
-    local distance   = (targetPos - currentPos).Magnitude
-    local minSpd     = tonumber(_G.CourierSpeedMin) or 150
-    local maxSpd     = tonumber(_G.CourierSpeedMax) or 330
-    if minSpd > maxSpd then minSpd, maxSpd = maxSpd, minSpd end
-    local speed      = minSpd + math.random() * (maxSpd - minSpd)
-    local duration   = distance / math.max(speed, 1)
-    if duration > 0 then
-        local gyro     = Instance.new("BodyGyro")
-        gyro.MaxTorque = Vector3.new(1e6, 1e6, 1e6)
-        gyro.P         = 1e5
-        gyro.D         = 500
-        gyro.CFrame    = targetCFrame
-        gyro.Parent    = Root
-        Root.Anchored  = false
-        local startTime = os.clock()
-        while os.clock() - startTime < duration do
-            if not _G.AutofarmCourier then break end
-            local alpha = math.clamp((os.clock() - startTime) / duration, 0, 1)
-            pcall(function()
-                Root.Velocity    = Vector3.new(0, 0, 0)
-                Root.RotVelocity = Vector3.new(0, 0, 0)
-                Root.CFrame      = CFrame.new(currentPos:Lerp(targetPos, alpha)) * targetCFrame.Rotation
-                gyro.CFrame      = targetCFrame
-            end)
-            RunService.Heartbeat:Wait()
+
+        local currentPos = HRP.Position
+        local targetPos  = destCFrame.Position
+        local distance   = (targetPos - currentPos).Magnitude
+        local minSpd     = tonumber(_G.CourierSpeedMin) or 200
+        local maxSpd     = tonumber(_G.CourierSpeedMax) or 500
+        if minSpd > maxSpd then minSpd, maxSpd = maxSpd, minSpd end
+        local speed      = minSpd + math.random() * (maxSpd - minSpd)
+        local duration   = distance / math.max(speed, 1)
+
+        if duration > 0 then
+            HRP.Anchored = false
+            local startTime = os.clock()
+            while os.clock() - startTime < duration do
+                if not _G.AutofarmCourier then break end
+                local alpha = math.clamp((os.clock() - startTime) / duration, 0, 1)
+                pcall(function()
+                    HRP.Velocity    = Vector3.new(0, 0, 0)
+                    HRP.RotVelocity = Vector3.new(0, 0, 0)
+                    HRP.CFrame      = CFrame.new(currentPos:Lerp(targetPos, alpha)) * destCFrame.Rotation
+                end)
+                RunService.Heartbeat:Wait()
+            end
+            pcall(function() HRP.CFrame = destCFrame end)
+        else
+            Character:PivotTo(destCFrame)
         end
-        pcall(function() Root.CFrame = targetCFrame end)
-        gyro:Destroy()
-    else
-        Char:PivotTo(targetCFrame)
-    end
-    pcall(function()
-        Root.Velocity    = Vector3.new(0, 0, 0)
-        Root.RotVelocity = Vector3.new(0, 0, 0)
+
+        pcall(function()
+            HRP.Velocity    = Vector3.new(0, 0, 0)
+            HRP.RotVelocity = Vector3.new(0, 0, 0)
+        end)
+
+        if not keepSit then
+            Humanoid.Sit = false
+            Humanoid:SetStateEnabled(Enum.HumanoidStateType.Seated, false)
+            task.wait(0.15)
+            Humanoid.Jump = true
+            task.wait(0.1)
+            for _, part in ipairs(Character:GetDescendants()) do
+                if part:IsA("BasePart") then pcall(function() part.Anchored = false end) end
+            end
+        end
     end)
-    if not keepSit then
-        Hum.Sit = false
-        Hum:SetStateEnabled(Enum.HumanoidStateType.Seated, false)
-        task.wait(0.15)
-        Hum.Jump = true
-        task.wait(0.1)
+
+    if not ok then
+        pcall(function()
+            local c = LP.Character
+            if c then c:PivotTo(targetCFrame) end
+        end)
     end
+end
+
+local function Tween(targetCFrame, keepSit)
+    SafeCourierTeleport(targetCFrame, keepSit)
 end
 
 local function AutoEquipBox()
@@ -2261,7 +2276,7 @@ end)
 
 local Wind
 do
-    local UI_URL = "https://raw.githubusercontent.com/luxxidroblox-code/myscript.lua/refs/heads/main/ProjectsionUI.lua"
+    local UI_URL = "https://raw.githubusercontent.com/luxxidroblox-code/myscript.lua/refs/heads/main/projectsionloader.lua"
     local ok, lib = pcall(function() return loadstring(game:HttpGet(UI_URL))() end)
     if ok and type(lib) == "table" then
         Wind = lib
@@ -2330,14 +2345,14 @@ reg("CourierToggle", CourierTab:Toggle({
 
 reg("CourierMin", CourierTab:Slider({
     Title     = "Min Speed",
-    Value     = { Min = 50, Max = 500, Default = 150 },
+    Value     = { Min = 100, Max = 1000, Default = 200 },
     Increment = 1,
     Callback  = function(v) _G.CourierSpeedMin = v markDirty() end,
 }))
 
 reg("CourierMax", CourierTab:Slider({
     Title     = "Max Speed",
-    Value     = { Min = 50, Max = 500, Default = 330 },
+    Value     = { Min = 100, Max = 1000, Default = 500 },
     Increment = 1,
     Callback  = function(v) _G.CourierSpeedMax = v markDirty() end,
 }))
@@ -2508,8 +2523,6 @@ reg("UITransparency", MiscTab:Slider({
         markDirty()
     end,
 }))
-
-if Window.Censor then reg("CensorProfile", Window.Censor) end
 
 local ConfigTab = Window:Tab({ Title = "Config", Icon = "save" })
 
