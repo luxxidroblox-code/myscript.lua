@@ -2310,7 +2310,7 @@ end
 
 local Window = Wind:CreateWindow({
     Title    = "Projectsion",
-    SubTitle = "Autofarm",
+    SubTitle = "Drag Drive Simulator",
     Folder   = "Projectsion",
     TabWidth = 160,
     Size     = UDim2.fromOffset(580, 460),
