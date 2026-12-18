@@ -1,5 +1,5 @@
 if not game:IsLoaded() then game.Loaded:Wait() end
-task.wait(1)
+task.wait(13)
 
 if not getgenv() then return end
 if getgenv().__LUXXID_ADONIS_BYPASSED then return end
