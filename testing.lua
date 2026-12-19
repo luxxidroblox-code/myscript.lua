@@ -1493,46 +1493,57 @@ local function rgParseVehicleCandidate(item, outMap)
     end
 end
 
+local rgVeh = { Log = nil, Busy = false }
+
+function rgVeh.Invoke(remote, timeout, ...)
+    local args   = table.pack(...)
+    local done   = false
+    local result = nil
+    task.spawn(function()
+        local ok, res = pcall(function()
+            return remote:InvokeServer(table.unpack(args, 1, args.n))
+        end)
+        if ok then result = res end
+        done = true
+    end)
+    local startedAt = os.clock()
+    while not done and os.clock() - startedAt < timeout do task.wait(0.05) end
+    return result
+end
+
+function rgVeh.Count(map)
+    local n = 0
+    for _ in pairs(map) do n = n + 1 end
+    return n
+end
+
 local function rgFetchOwnedVehicles()
-    local foundMap          = {}
-    local DealershipEventsF = ReplicatedStorage:FindFirstChild("DealershipEvents")
-    if DealershipEventsF then
-        if DealershipEventsF:FindFirstChild("InitializeCarData") then
-            pcall(function()
-                local res = DealershipEventsF.InitializeCarData:InvokeServer()
-                if type(res) == "table" then
-                    for _, e in pairs(res) do rgParseVehicleCandidate(e, foundMap) end
-                end
-            end)
+    local foundMap = {}
+    local Dealer   = ReplicatedStorage:FindFirstChild("DealershipEvents")
+    if Dealer then
+        local initFn = Dealer:FindFirstChild("InitializeCarData")
+        if initFn then
+            local res = rgVeh.Invoke(initFn, 5)
+            if type(res) == "table" then
+                for _, e in pairs(res) do rgParseVehicleCandidate(e, foundMap) end
+            end
         end
-        if DealershipEventsF:FindFirstChild("GetInfoCarSlot") then
-            pcall(function()
-                local r = DealershipEventsF.GetInfoCarSlot:InvokeServer()
-                if type(r) == "table" then
-                    for _, e in pairs(r) do rgParseVehicleCandidate(e, foundMap) end
-                end
-            end)
+        local slotFn = Dealer:FindFirstChild("GetInfoCarSlot")
+        if slotFn then
+            local res = rgVeh.Invoke(slotFn, 5)
+            if type(res) == "table" then
+                for _, e in pairs(res) do rgParseVehicleCandidate(e, foundMap) end
+            end
+            local idleSlots = 0
             for i = 1, 30 do
-                pcall(function()
-                    local r = DealershipEventsF.GetInfoCarSlot:InvokeServer(i)
-                    if type(r) == "table" then rgParseVehicleCandidate(r, foundMap) end
-                end)
+                local before = rgVeh.Count(foundMap)
+                local r = rgVeh.Invoke(slotFn, 3, i)
+                if type(r) == "table" then rgParseVehicleCandidate(r, foundMap) end
+                if rgVeh.Count(foundMap) == before then idleSlots = idleSlots + 1 else idleSlots = 0 end
+                if idleSlots >= 10 then break end
             end
         end
     end
-    pcall(function()
-        if not getgc then return end
-        for _, tbl in pairs(getgc(true)) do
-            if type(tbl) == "table" and rawget(tbl, 1) and type(rawget(tbl, 1)) == "table" then
-                local first = rawget(tbl, 1)
-                if rawget(first, "Horsepower") and rawget(first, "Name") and rawget(first, "FinalDrive") then
-                    for _, cd in ipairs(tbl) do
-                        if type(cd) == "table" and cd.Name then foundMap[cd.Name] = true end
-                    end
-                end
-            end
-        end
-    end)
     pcall(function()
         for _, fName in ipairs({"Data", "Cars", "Garage", "Vehicles", "OwnedCars"}) do
             local folder = LP:FindFirstChild(fName)
@@ -1547,6 +1558,24 @@ local function rgFetchOwnedVehicles()
             end
         end
     end)
+    if rgVeh.Count(foundMap) == 0 then
+        pcall(function()
+            if not getgc then return end
+            local scanned = 0
+            for _, tbl in pairs(getgc(true)) do
+                scanned = scanned + 1
+                if scanned % 4000 == 0 then task.wait() end
+                if type(tbl) == "table" and rawget(tbl, 1) and type(rawget(tbl, 1)) == "table" then
+                    local first = rawget(tbl, 1)
+                    if rawget(first, "Horsepower") and rawget(first, "Name") and rawget(first, "FinalDrive") then
+                        for _, cd in ipairs(tbl) do
+                            if type(cd) == "table" and cd.Name then foundMap[cd.Name] = true end
+                        end
+                    end
+                end
+            end
+        end)
+    end
     local unique = {}
     for carName, _ in pairs(foundMap) do
         if type(carName) == "string" and #carName > 1
@@ -1564,6 +1593,7 @@ local function rgFetchOwnedVehicles()
         rgState.OwnedVehicles = {}
         rgState.SelectedCar   = nil
     end
+    if rgVeh.Log then rgVeh.Log("vehicle fetch finished: " .. #unique .. " found") end
     return rgState.OwnedVehicles
 end
 
@@ -2255,11 +2285,6 @@ function StopRideGO()
     rgSetRagdollStates(true)
 end
 
-task.spawn(function()
-    task.wait(2)
-    rgFetchOwnedVehicles()
-end)
-
 local Wind
 do
     local UI_URL = "https://raw.githubusercontent.com/luxxidroblox-code/myscript.lua/refs/heads/main/projectsionloader.lua"
@@ -2462,19 +2487,71 @@ local vehicleDropdown = RideTab:Dropdown({
     Values   = { "Fetching..." },
     Default  = "Fetching...",
     Callback = function(v)
-        if v ~= "Fetching..." then rgState.SelectedCar = v end
+        if v and v ~= "Fetching..." and v ~= "No vehicles found" then rgState.SelectedCar = v end
+    end,
+})
+
+rgVeh.Log = cfgLog
+
+function rgVeh.Apply(values, selected)
+    if not vehicleDropdown then return false end
+    local applied = false
+    local ok1, err1 = pcall(function() vehicleDropdown:Refresh(values, selected) end)
+    if ok1 then
+        applied = true
+    else
+        rgVeh.Log("dropdown Refresh(values, selected) failed: " .. tostring(err1))
+        local ok2, err2 = pcall(function() vehicleDropdown:Refresh(values) end)
+        if ok2 then
+            applied = true
+        else
+            rgVeh.Log("dropdown Refresh(values) failed: " .. tostring(err2))
+        end
+    end
+    if applied and selected then
+        pcall(function()
+            if type(vehicleDropdown.Select) == "function" then vehicleDropdown:Select(selected) end
+        end)
+    end
+    return applied
+end
+
+function rgVeh.Refresh()
+    if rgVeh.Busy then return nil end
+    rgVeh.Busy = true
+    local ok, vehicles = pcall(rgFetchOwnedVehicles)
+    rgVeh.Busy = false
+    if not ok then
+        rgVeh.Log("vehicle fetch error: " .. tostring(vehicles))
+        return false
+    end
+    if type(vehicles) == "table" and #vehicles > 0 then
+        rgVeh.Apply(vehicles, rgState.SelectedCar)
+        rgVeh.Log("vehicle list loaded: " .. #vehicles)
+        return true
+    end
+    return false
+end
+
+RideTab:Button({
+    Title    = "Refresh Vehicles",
+    Callback = function()
+        task.spawn(function()
+            if rgVeh.Refresh() == false then
+                rgVeh.Apply({ "No vehicles found" }, "No vehicles found")
+            end
+        end)
     end,
 })
 
 task.spawn(function()
-    task.wait(2.5)
-    local vehicles = rgState.OwnedVehicles
-    if #vehicles > 0 and vehicleDropdown then
-        pcall(function()
-            vehicleDropdown:Refresh(vehicles, vehicles[1])
-            rgState.SelectedCar = vehicles[1]
-        end)
+    task.wait(1.5)
+    for attempt = 1, 12 do
+        if rgVeh.Refresh() then return end
+        task.wait(5)
     end
+    rgVeh.Apply({ "No vehicles found" }, "No vehicles found")
+    rgVeh.Log("no owned vehicles found after retries, press Refresh Vehicles")
 end)
 
 local WebhookTab = Window:Tab({ Title = "Webhook", Icon = "link" })
