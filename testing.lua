@@ -1,5 +1,5 @@
 if not game:IsLoaded() then game.Loaded:Wait() end
-task.wait(13)
+task.wait(5)
 
 if not getgenv() then return end
 if getgenv().__LUXXID_ADONIS_BYPASSED then return end
@@ -93,6 +93,7 @@ local PlayerData        = LP:WaitForChild("PlayerData")
 local UserInputService  = game:GetService("UserInputService")
 local Workspace         = game:GetService("Workspace")
 local TeleportService   = game:GetService("TeleportService")
+local GuiService        = game:GetService("GuiService")
 local VIM               = game:GetService("VirtualInputManager")
 
 local AUTOEXEC_URL = "https://raw.githubusercontent.com/luxxidroblox-code/myscript.lua/refs/heads/main/testing.lua"
@@ -101,11 +102,16 @@ local queueTeleport = queue_on_teleport
     or (syn and syn.queue_on_teleport)
     or (fluxus and fluxus.queue_on_teleport)
 
+local queuedOnce = false
+
 local function queueSelf()
+    if queuedOnce then return true end
     if not queueTeleport or AUTOEXEC_URL == "" then return false end
     local payload = 'if not game:IsLoaded() then game.Loaded:Wait() end\n'
         .. 'loadstring(game:HttpGet("' .. AUTOEXEC_URL .. '"))()'
-    return pcall(queueTeleport, payload)
+    local ok = pcall(queueTeleport, payload)
+    if ok then queuedOnce = true end
+    return ok
 end
 
 getgenv().__PROJECTSION_AUTOEXEC = getgenv().__PROJECTSION_AUTOEXEC == nil and true or getgenv().__PROJECTSION_AUTOEXEC
@@ -321,7 +327,11 @@ task.spawn(function()
 
     NOTIF:GetPropertyChangedSignal("Text"):Connect(function()
         local text = NOTIF.Text
-        if text == "" or text == _lastNotifText then return end
+        if text == "" then
+            _lastNotifText = ""
+            return
+        end
+        if text == _lastNotifText then return end
         _lastNotifText = text
 
         if text:find("NC_SHIFT_LIMIT")
@@ -368,38 +378,6 @@ PlayerData.RPValue.Changed:Connect(function(newMoney)
         end
     end
     lastMoney = newMoney
-end)
-
-local REJOIN_TARGET = 300000000
-
-local function RejoinServer()
-    _G.AutofarmCourier   = false
-    _G.AutoFarmBarista   = false
-    _G.AutoPoliceEnabled = false
-    _G.AutoDriveActive   = false
-    _G.RideGOEnabled     = false
-    pcall(_syncFarmTimer)
-    task.spawn(function()
-        if #Players:GetPlayers() <= 1 then
-            pcall(function() LP:Kick("\nRejoining...") end)
-            task.wait(0.3)
-            pcall(function() TeleportService:Teleport(game.PlaceId, LP) end)
-        else
-            pcall(function() TeleportService:TeleportToPlaceInstance(game.PlaceId, game.JobId, LP) end)
-        end
-    end)
-end
-
-task.spawn(function()
-    task.wait(10)
-    while task.wait(2) do
-        if not _G.RejoinTriggered
-        and (_G.CourierEarned >= REJOIN_TARGET or _G.PoliceEarned >= REJOIN_TARGET) then
-            _G.RejoinTriggered = true
-            RejoinServer()
-            break
-        end
-    end
 end)
 
 task.spawn(function()
@@ -1427,6 +1405,7 @@ local rgState = {
     OwnedVehicles     = {},
     MinSpeed          = 70,
     MaxSpeed          = 95,
+    StartedAt         = nil,
 }
 
 local rgChar = {
@@ -2249,6 +2228,7 @@ function StartRideGO()
     if not rgState.SelectedCar then rgFetchOwnedVehicles() end
     if not rgState.SelectedCar then return end
     rgState.IsActive          = true
+    rgState.StartedAt         = os.clock()
     rgState.TripCount         = 0
     rgState.Earnings          = 0
     rgState.CurrentCycleTrips = 0
@@ -2265,6 +2245,7 @@ end
 function StopRideGO()
     if not rgState.IsActive then return end
     rgState.IsActive  = false
+    rgState.StartedAt = nil
     _G.RideGOEnabled  = false
     rgState.TargetPos = nil
     _syncFarmTimer()
@@ -2361,6 +2342,173 @@ local function reg(flag, element)
 end
 
 local function markDirty() if ConfigReady then ConfigDirty = true end end
+
+local RejoinCfg = {
+    Enabled       = true,
+    OnDisconnect  = true,
+    CourierTarget = 75000000,
+    PoliceTarget  = 500000000,
+    RideMinutes   = 20,
+}
+
+local RJ_MAX_ATTEMPTS    = 20
+local RJ_RETRY_DELAY     = 20
+local RJ_FAIL_DELAY      = 4
+local RJ_DISCONNECT_WAIT = 3
+
+local RejoinBusy     = false
+local TeleportFailed = false
+local RejoinBase     = { Courier = 0, Police = 0 }
+
+local function saveConfigNow()
+    if not Config then
+        cfgLog("config manager unavailable, nothing saved before rejoin")
+        return false
+    end
+    local ok, err = pcall(function() Config:Save() end)
+    cfgLog(ok and "config saved before rejoin" or ("config save before rejoin failed: " .. tostring(err)))
+    return ok
+end
+
+local function notifyRejoin(content)
+    pcall(function()
+        Wind:Notify({ Title = "Auto Rejoin", Content = content, Duration = 10 })
+    end)
+end
+
+pcall(function()
+    TeleportService.TeleportInitFailed:Connect(function(player, result, message)
+        if player ~= LP then return end
+        TeleportFailed = true
+        cfgLog("teleport failed: " .. tostring(result) .. " | " .. tostring(message))
+    end)
+end)
+
+local function rejoinTeleport(attempt, fromDisconnect)
+    local isPrivate = game.PrivateServerId ~= ""
+    local alone     = #Players:GetPlayers() <= 1
+    if isPrivate or not alone then
+        TeleportService:TeleportToPlaceInstance(game.PlaceId, game.JobId, LP)
+    else
+        if attempt == 1 and not fromDisconnect then
+            pcall(function() LP:Kick("\nRejoining...") end)
+            task.wait(0.3)
+        end
+        TeleportService:Teleport(game.PlaceId, LP)
+    end
+end
+
+local function RejoinServer(reason, fromDisconnect)
+    if RejoinBusy then return end
+    RejoinBusy = true
+    _G.RejoinTriggered = true
+    cfgLog("rejoin: " .. tostring(reason))
+
+    local snap = {
+        Courier = _G.AutofarmCourier,
+        Barista = _G.AutoFarmBarista,
+        Police  = _G.AutoPoliceEnabled,
+        Ride    = rgState.IsActive,
+    }
+
+    if not fromDisconnect then
+        _G.AutofarmCourier   = false
+        _G.AutoFarmBarista   = false
+        _G.AutoPoliceEnabled = false
+        _G.AutoDriveActive   = false
+        pcall(StopRideGO)
+        pcall(_syncFarmTimer)
+    end
+
+    task.spawn(function()
+        if fromDisconnect then task.wait(RJ_DISCONNECT_WAIT) end
+        saveConfigNow()
+        queueSelf()
+        task.wait(0.5)
+
+        for attempt = 1, RJ_MAX_ATTEMPTS do
+            TeleportFailed = false
+            local ok, err = pcall(rejoinTeleport, attempt, fromDisconnect)
+            if not ok then
+                TeleportFailed = true
+                cfgLog("rejoin attempt " .. attempt .. " error: " .. tostring(err))
+            end
+            local waited = 0
+            while waited < RJ_RETRY_DELAY and not TeleportFailed do
+                task.wait(0.5)
+                waited = waited + 0.5
+            end
+            if TeleportFailed then task.wait(RJ_FAIL_DELAY) end
+        end
+
+        cfgLog("rejoin gave up after " .. RJ_MAX_ATTEMPTS .. " attempts")
+        notifyRejoin("Rejoin failed after " .. RJ_MAX_ATTEMPTS .. " attempts. Join the server manually.")
+
+        if not fromDisconnect then
+            _G.AutofarmCourier   = snap.Courier
+            _G.AutoFarmBarista   = snap.Barista
+            _G.AutoPoliceEnabled = snap.Police
+            if snap.Ride then pcall(StartRideGO) end
+            pcall(_syncFarmTimer)
+        end
+
+        RejoinBase.Courier = _G.CourierEarned
+        RejoinBase.Police  = _G.PoliceEarned
+        if rgState.IsActive then rgState.StartedAt = os.clock() end
+        _G.RejoinTriggered = false
+        RejoinBusy         = false
+    end)
+end
+
+task.spawn(function()
+    task.wait(10)
+    while task.wait(2) do
+        if RejoinBusy or not RejoinCfg.Enabled then continue end
+        local reason = nil
+        if _G.AutofarmCourier
+            and (_G.CourierEarned - RejoinBase.Courier) >= RejoinCfg.CourierTarget then
+            reason = "courier earned target reached"
+        elseif _G.AutoPoliceEnabled
+            and (_G.PoliceEarned - RejoinBase.Police) >= RejoinCfg.PoliceTarget then
+            reason = "police earned target reached"
+        elseif rgState.IsActive and rgState.StartedAt
+            and (os.clock() - rgState.StartedAt) >= (RejoinCfg.RideMinutes * 60) then
+            reason = "ridego timer reached"
+        end
+        if reason then RejoinServer(reason, false) end
+    end
+end)
+
+local function onDisconnected(source)
+    if RejoinBusy or not RejoinCfg.OnDisconnect then return end
+    cfgLog("disconnect detected: " .. tostring(source))
+    RejoinServer("disconnect (" .. tostring(source) .. ")", true)
+end
+
+task.spawn(function()
+    local ok, overlay = pcall(function()
+        return game:GetService("CoreGui")
+            :WaitForChild("RobloxPromptGui", 30)
+            :WaitForChild("promptOverlay", 30)
+    end)
+    if not ok or not overlay then
+        cfgLog("error prompt hook unavailable")
+        return
+    end
+    overlay.ChildAdded:Connect(function(child)
+        if child.Name ~= "ErrorPrompt" then return end
+        task.wait(1)
+        if child.Parent then onDisconnected("error prompt") end
+    end)
+end)
+
+pcall(function()
+    GuiService.ErrorMessageChanged:Connect(function(message)
+        if not message or message == "" then return end
+        task.wait(1)
+        onDisconnected("error message")
+    end)
+end)
 
 local CourierTab = Window:Tab({ Title = "Courier", Icon = "package" })
 
@@ -2459,11 +2607,24 @@ reg("PoliceMax", PoliceTab:Slider({
 
 local RideTab = Window:Tab({ Title = "RideGO", Icon = "car" })
 
+local rideWanted = false
+
 reg("RideToggle", RideTab:Toggle({
     Title   = "RideGO",
     Default = false,
     Callback = function(state)
-        if state then StartRideGO() else StopRideGO() end
+        rideWanted = state
+        if state then
+            task.spawn(function()
+                local waitStart = os.clock()
+                while rideWanted and not TaxiEventRG and os.clock() - waitStart < 40 do
+                    task.wait(0.5)
+                end
+                if rideWanted then StartRideGO() end
+            end)
+        else
+            StopRideGO()
+        end
         markDirty()
     end,
 }))
@@ -2568,11 +2729,66 @@ reg("WebhookURL", WebhookTab:Input({
     Callback    = function(v) _G.WebhookURL = v markDirty() end,
 }))
 
+local RejoinTab = Window:Tab({ Title = "Rejoin", Icon = "refresh-cw" })
+
+reg("RejoinEnabled", RejoinTab:Toggle({
+    Title   = "Auto Rejoin",
+    Default = true,
+    Callback = function(state)
+        RejoinCfg.Enabled = state
+        markDirty()
+    end,
+}))
+
+reg("RejoinDisconnect", RejoinTab:Toggle({
+    Title   = "Rejoin On Disconnect",
+    Default = true,
+    Callback = function(state)
+        RejoinCfg.OnDisconnect = state
+        markDirty()
+    end,
+}))
+
+reg("RejoinCourierM", RejoinTab:Slider({
+    Title     = "Courier Target (Million RP)",
+    Value     = { Min = 1, Max = 1000, Default = 75 },
+    Increment = 1,
+    Callback  = function(v)
+        RejoinCfg.CourierTarget = (tonumber(v) or 75) * 1000000
+        markDirty()
+    end,
+}))
+
+reg("RejoinPoliceM", RejoinTab:Slider({
+    Title     = "Police Target (Million RP)",
+    Value     = { Min = 1, Max = 1000, Default = 500 },
+    Increment = 1,
+    Callback  = function(v)
+        RejoinCfg.PoliceTarget = (tonumber(v) or 500) * 1000000
+        markDirty()
+    end,
+}))
+
+reg("RejoinRideMin", RejoinTab:Slider({
+    Title     = "RideGO Timer (Minutes)",
+    Value     = { Min = 1, Max = 120, Default = 20 },
+    Increment = 1,
+    Callback  = function(v)
+        RejoinCfg.RideMinutes = tonumber(v) or 20
+        markDirty()
+    end,
+}))
+
+RejoinTab:Button({
+    Title    = "Rejoin Now",
+    Callback = function() RejoinServer("manual", false) end,
+})
+
 local MiscTab = Window:Tab({ Title = "Misc", Icon = "settings" })
 
 MiscTab:Button({
     Title    = "Rejoin Server",
-    Callback = function() RejoinServer() end,
+    Callback = function() RejoinServer("manual", false) end,
 })
 
 MiscTab:Button({
