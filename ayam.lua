@@ -638,9 +638,37 @@ function B.stop()
     log("loop berhenti")
 end
 
-local Wind = loadstring(game:HttpGet(
-    "https://raw.githubusercontent.com/Footagesus/WindUI/main/dist/main.lua"
-))()
+local Wind
+do
+    local UI_URL = "https://raw.githubusercontent.com/luxxidroblox-code/myscript.lua/refs/heads/main/projectsionloader.lua"
+    local lastErr = "unknown error"
+    _G.__ProjectsionUIError = nil
+    for attempt = 1, 3 do
+        local ok, res = pcall(function()
+            local src = game:HttpGet(UI_URL .. "?v=" .. tostring(os.time()) .. attempt)
+            if type(src) ~= "string" or #src < 2000 then
+                error("download failed or too small: " .. tostring(src):sub(1, 60), 0)
+            end
+            if not src:find("function Library:CreateWindow", 1, true) then
+                error("that link is not the UI library (check file name and upload): " .. src:sub(1, 40), 0)
+            end
+            local fn, cerr = loadstring(src)
+            if not fn then error("compile error: " .. tostring(cerr), 0) end
+            return fn()
+        end)
+        if ok and type(res) == "table" then
+            Wind = res
+            break
+        end
+        lastErr = tostring(res)
+        task.wait(1)
+    end
+    if not Wind then
+        _G.__ProjectsionUIError = lastErr
+        warn("[auto] custom UI failed to load, using WindUI: " .. lastErr)
+        Wind = loadstring(game:HttpGet("https://raw.githubusercontent.com/Footagesus/WindUI/main/dist/main.lua"))()
+    end
+end
 
 local Window = Wind:CreateWindow({
     Title      = "AutoBarista Jakarta",
@@ -738,7 +766,7 @@ task.spawn(function()
     end
 end)
 
-local MiscTab = Window:Tab({ Title = "Misc", Icon = "music" })
+local MiscTab = Window:Tab({ Title = "Misc", Icon = "play" })
 
 MiscTab:Button({
     Title    = "▶  Launch YouTube Music Player",
@@ -772,8 +800,15 @@ MiscTab:Button({
     end,
 })
 
+pcall(function() Window:SelectTab(1) end)
+pcall(function()
+    if _G.__ProjectsionUIError then
+        Wind:Notify({ Title = "Custom UI failed to load", Content = tostring(_G.__ProjectsionUIError), Duration = 25 })
+    end
+end)
+
 setupUi()
-print("[auto] WindUI siap — aktifkan Auto Barista di tab Autofarm")
+print("[auto] UI siap — aktifkan Auto Barista di tab Autofarm")
 print("[auto] B.stop() | B.status() | B.run() tersedia di console")
 
 return B
