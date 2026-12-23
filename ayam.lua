@@ -166,7 +166,9 @@ end)
 
 local function teleportToJob()
     local Event = ReplicatedStorage.Job.General.Remotes.Client.SetJob
-    Event:InvokeServer("CourierDriver")
+    pcall(function()
+        Event:InvokeServer("CourierDriver")
+    end)
     local job    = Workspace:FindFirstChild("Job")
     local driver = job and job:FindFirstChild("CourierDriver")
     local start  = driver and driver:FindFirstChild("Start")
