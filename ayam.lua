@@ -326,25 +326,174 @@ local function getWaypointTarget(name, fallback)
 	return fallback
 end
 
-local function teleportTo(target)
-	local root = getRoot()
-	local hum = root.Parent and root.Parent:FindFirstChildOfClass("Humanoid")
-	if hum and hum.Sit then
-		hum.Sit = false
-		task.wait(0.2)
+-- ============================================================================
+-- FIX: gerak tween (pengganti teleport instan) + helper prompt "Ambil"
+-- ============================================================================
+local TWEEN_SPEED = 300 -- stud/detik. Kalau masih kena toast kecepetan, turunkan.
+
+-- Tween linear manual per frame: velocity dinolkan supaya gravitasi tidak menumpuk,
+-- dan berhenti diam selama anti-cheat cooldown.
+local function glide(getCF, setCF, goal)
+	local start = getCF()
+	if not start then
+		return false
 	end
-	if typeof(target) == "CFrame" then
-		root.CFrame = target
-	elseif typeof(target) == "Vector3" then
-		root.CFrame = CFrame.new(target)
-	elseif typeof(target) == "Instance" then
-		if target:IsA("Model") then
-			root.CFrame = target:GetPivot() * CFrame.new(0, 0, -4)
-		elseif target:IsA("BasePart") then
-			root.CFrame = target.CFrame * CFrame.new(0, 0, -4)
+	local budget = (goal.Position - start.Position).Magnitude / TWEEN_SPEED * 2 + 5
+	local deadline = os.clock() + budget
+	while os.clock() < deadline do
+		if cooldownLeft() > 0 then
+			waitCooldown()
+			deadline = os.clock() + budget
+		end
+		local dt = RunService.Heartbeat:Wait()
+		local cur = getCF()
+		if not cur then
+			return false
+		end
+		local delta = goal.Position - cur.Position
+		local step = TWEEN_SPEED * math.min(dt, 0.1)
+		if delta.Magnitude <= step then
+			setCF(goal)
+			return true
+		end
+		setCF(goal.Rotation + (cur.Position + delta.Unit * step))
+	end
+	log("Tween timeout")
+	return false
+end
+
+local function glideChar(goal)
+	local char = LocalPlayer.Character
+	local hrp = char and char:FindFirstChild("HumanoidRootPart")
+	if not hrp then
+		return false
+	end
+	return glide(function()
+		return hrp.Parent and hrp.CFrame or nil
+	end, function(cf)
+		hrp.CFrame = cf
+		hrp.AssemblyLinearVelocity = Vector3.zero
+		hrp.AssemblyAngularVelocity = Vector3.zero
+	end, goal)
+end
+
+local function glideCar(car, goal)
+	local parts = {}
+	for _, d in ipairs(car:GetDescendants()) do
+		if d:IsA("BasePart") then
+			parts[#parts + 1] = d
 		end
 	end
+	return glide(function()
+		return car.Parent and car:GetPivot() or nil
+	end, function(cf)
+		car:PivotTo(cf)
+		for _, p in ipairs(parts) do
+			p.AssemblyLinearVelocity = Vector3.zero
+			p.AssemblyAngularVelocity = Vector3.zero
+		end
+	end, goal)
+end
+
+-- Turun dari kursi dengan lompat (Sit=false saja tidak selalu melepas SeatWeld,
+-- akibatnya gerakan berikutnya ikut menyeret mobil).
+local function leaveSeat()
+	local hum = getHum()
+	if not hum or not (hum.Sit or hum.SeatPart) then
+		return
+	end
+	local untilT = os.clock() + 2
+	while (hum.Sit or hum.SeatPart) and os.clock() < untilT do
+		hum.Sit = false
+		hum.Jump = true
+		hum:ChangeState(Enum.HumanoidStateType.Jumping)
+		task.wait(0.2)
+	end
+	task.wait(0.5)
+end
+
+local function teleportTo(target)
+	local root = getRoot()
+	leaveSeat()
+	local goal = nil
+	if typeof(target) == "CFrame" then
+		goal = target
+	elseif typeof(target) == "Vector3" then
+		goal = CFrame.new(target)
+	elseif typeof(target) == "Instance" then
+		if target:IsA("Model") then
+			goal = target:GetPivot() * CFrame.new(0, 0, -4)
+		elseif target:IsA("BasePart") then
+			goal = target.CFrame * CFrame.new(0, 0, -4)
+		end
+	end
+	if goal and root then
+		glideChar(goal)
+	end
 	task.wait(0.25)
+end
+
+-- Jalan asli beberapa stud lalu balik: prompt Ambil baru bisa dipakai setelah
+-- karakter bergerak.
+local function nudge()
+	local hum = getHum()
+	local root = getRoot()
+	if not hum or not root then
+		return
+	end
+	local home = root.Position
+	hum:MoveTo(home + root.CFrame.RightVector * 4)
+	task.wait(0.35)
+	hum:MoveTo(home)
+	task.wait(0.45)
+end
+
+local worldPrompts = {}
+local function trackPrompt(d)
+	if d:IsA("ProximityPrompt") then
+		worldPrompts[d] = true
+	end
+end
+for _, d in ipairs(workspace:GetDescendants()) do
+	trackPrompt(d)
+end
+Q.promptConn = workspace.DescendantAdded:Connect(trackPrompt)
+
+local function findAmbilPrompt(pos, radius)
+	local best, bestDist, bestPos = nil, radius, nil
+	for prompt in pairs(worldPrompts) do
+		local holder = prompt.Parent
+		if not holder then
+			worldPrompts[prompt] = nil
+		elseif prompt.Enabled and prompt.ActionText:lower():find("ambil", 1, true) then
+			local at = nil
+			if holder:IsA("Attachment") then
+				at = holder.WorldPosition
+			elseif holder:IsA("BasePart") then
+				at = holder.Position
+			elseif holder:IsA("Model") then
+				at = holder:GetPivot().Position
+			end
+			local dist = at and (at - pos).Magnitude
+			if dist and dist <= bestDist then
+				best, bestDist, bestPos = prompt, dist, at
+			end
+		end
+	end
+	return best, bestPos
+end
+
+-- Tekan prompt seperti pemain (tahan sesuai HoldDuration); fireproximityprompt cadangan.
+local function pressPrompt(prompt)
+	local ok = pcall(function()
+		prompt:InputHoldBegin()
+		task.wait(prompt.HoldDuration + 0.15)
+		prompt:InputHoldEnd()
+	end)
+	task.wait(0.5)
+	if (not ok or (prompt.Parent and prompt.Enabled)) and cooldownLeft() <= 0 and fireproximityprompt then
+		pcall(fireproximityprompt, prompt)
+	end
 end
 
 local function waitFor(pred, timeout, interval)
@@ -599,16 +748,25 @@ local function takeKeyAtDrop(dropPos, isDone, timeout)
 		if left > 0 then
 			task.wait(math.min(1.0, left))
 		else
+			-- FIX: turun dari mobil dulu, walau sudah dekat titik drop
+			leaveSeat()
 			local root = getRoot()
-			if dropPos then
-				local d = Vector3.new(root.Position.X - dropPos.X, 0, root.Position.Z - dropPos.Z).Magnitude
-				if d > 3 then
-					teleportTo(dropPos + Vector3.new(0, 3, 0))
-					task.wait(0.4)
-				end
+			local radius = dropPos and 30 or 150
+			local _, promptPos = findAmbilPrompt(dropPos or root.Position, radius)
+			local goalPos = promptPos or dropPos
+			if goalPos and flatDist(root.Position, goalPos) > 3 then
+				teleportTo(goalPos + Vector3.new(0, 3, 0))
+				task.wait(0.4)
 			end
 			if cooldownLeft() <= 0 and not isDone() then
-				ChristmasQuestRemote:FireServer("KeyTake")
+				-- FIX: gerak dulu, lalu tekan prompt Ambil; remote hanya cadangan
+				nudge()
+				local prompt = findAmbilPrompt(getRoot().Position, 14)
+				if prompt then
+					pressPrompt(prompt)
+				else
+					ChristmasQuestRemote:FireServer("KeyTake")
+				end
 				task.wait(0.9)
 			end
 		end
@@ -1131,7 +1289,7 @@ local function runSnowmanAffinity(snowFieldPos)
 				if wish.kind == "pat" then
 					if now - lastAction >= 0.9 then
 						if dist > 10 then
-							hrp.CFrame = CFrame.new(smPos + Vector3.new(2, 3, 0))
+							glideChar(CFrame.new(smPos + Vector3.new(2, 3, 0)))
 						else
 							SnowmanAction:FireServer("PetPat", sm)
 						end
@@ -1158,9 +1316,9 @@ local function runSnowmanAffinity(snowFieldPos)
 								if hum then
 									hum.Sit = false
 								end
-								hrp.CFrame = CFrame.new(pilePos + Vector3.new(0, 3.5, 0))
-								lastCheck = now + 0.25
-								lastTp = now
+								glideChar(CFrame.new(pilePos + Vector3.new(0, 3.5, 0)))
+								lastCheck = os.clock() + 0.25
+								lastTp = os.clock()
 							elseif pd <= 6 and now - lastCheck >= 0.7 then
 								ChristmasQuestRemote:FireServer("FriendCheck", S.hideIndex)
 								lastCheck = now
@@ -1169,7 +1327,7 @@ local function runSnowmanAffinity(snowFieldPos)
 					end
 				elseif wish.kind == "race" then
 					if S.raceGo and S.raceFinish and now - lastAction >= 0.25 then
-						hrp.CFrame = CFrame.new(S.raceFinish + Vector3.new(0, 3, 0))
+						glideChar(CFrame.new(S.raceFinish + Vector3.new(0, 3, 0)))
 						lastAction = now
 					end
 				elseif wish.kind == "dance" then
@@ -1181,7 +1339,7 @@ local function runSnowmanAffinity(snowFieldPos)
 					-- play / jenis lain: dekatkan diri lalu PetPlay
 					if now - lastAction >= 1.0 then
 						if dist > 8 then
-							hrp.CFrame = CFrame.new(smPos + Vector3.new(2, 3, 0))
+							glideChar(CFrame.new(smPos + Vector3.new(2, 3, 0)))
 						else
 							SnowmanAction:FireServer("PetPlay", sm)
 						end
@@ -1190,7 +1348,7 @@ local function runSnowmanAffinity(snowFieldPos)
 				end
 			elseif not (S.dropPos and not S.piece2) then
 				if dist > 25 and now - lastTp >= 1.0 then
-					hrp.CFrame = CFrame.new(smPos + Vector3.new(3, 2, 0))
+					glideChar(CFrame.new(smPos + Vector3.new(3, 2, 0)))
 					lastTp = now
 				end
 			end
@@ -1208,9 +1366,9 @@ local function runSnowmanAffinity(snowFieldPos)
 				local d2 = flatDist(hrp.Position, dp)
 				if d2 > 3 then
 					if now - lastTp >= 0.5 then
-						hrp.CFrame = CFrame.new(dp + Vector3.new(0, 3, 0))
-						lastTp = now
-						lastKeyTake = now + 0.4
+						glideChar(CFrame.new(dp + Vector3.new(0, 3, 0)))
+						lastTp = os.clock()
+						lastKeyTake = os.clock() + 0.4
 						log("tp ke keydrop piece2")
 					end
 				elseif now - lastKeyTake >= 1.2 then
@@ -1361,11 +1519,8 @@ local function seatInCar(car)
 		return false, hum, hrp
 	end
 	if hum.SeatPart ~= seat then
-		if hum.Sit then
-			hum.Sit = false
-			task.wait(0.1)
-		end
-		hrp.CFrame = seat.CFrame + Vector3.new(0, 3, 0)
+		leaveSeat()
+		glideChar(seat.CFrame + Vector3.new(0, 3, 0))
 		task.wait(0.25)
 		pcall(function() seat:Sit(hum) end)
 		task.wait(0.3)
@@ -1426,7 +1581,7 @@ local function parkCarAtThiefStart(car, seat, tries)
 		local carNear = flatDist(cp, THIEF_START_POS) < 25
 		local plyNear = flatDist(root.Position, THIEF_START_POS) < 80
 		if not carNear or not plyNear then
-			car:PivotTo(CFrame.new(THIEF_START_POS))
+			glideCar(car, CFrame.new(THIEF_START_POS))
 			setCarVelocity(car, Vector3.zero)
 			task.wait(0.15)
 			cp = car:GetPivot().Position
@@ -1482,6 +1637,24 @@ local function runThiefCarQuest()
 		end
 	end)
 
+	-- FIX: karung sudah jatuh (event KeyDrop bisa terlewat) -> langsung ambil
+	local function sackDropped()
+		local h = getHud()
+		return (h.detail .. h.task .. h.progress):find("Karungnya jatuh") ~= nil
+	end
+	local function piece3Done()
+		local t = getHud().title
+		if t:find("3/3") or t:find("Bawa kuncinya") then
+			S.piece3 = true
+		end
+		return S.piece3
+	end
+	if sackDropped() then
+		local got = takeKeyAtDrop(nil, piece3Done, 60)
+		conn:Disconnect()
+		return got
+	end
+
 	log("Thief quest: siapkan mobil sendiri")
 	local car = ensureOwnCar(8)
 	if not car then
@@ -1509,9 +1682,10 @@ local function runThiefCarQuest()
 	local lastParkAt = 0
 
 	while os.clock() < deadline and not S.piece3 do
-		if S.dropPos and not S.piece3 then
+		if (S.dropPos or sackDropped()) and not S.piece3 then
 			-- karung jatuh: turun dari mobil, tunggu cooldown (kalau ada), ambil kunci di drop
-			takeKeyAtDrop(S.dropPos, function() return S.piece3 end, 60)
+			setCarVelocity(car, Vector3.zero)
+			takeKeyAtDrop(S.dropPos, piece3Done, 60)
 		elseif cooldownLeft() > 0 then
 			setCarVelocity(car, Vector3.zero)
 			phase = "wait"
@@ -1543,7 +1717,8 @@ local function runThiefCarQuest()
 					phase = "approach"
 					phaseAt = now
 					cycles = cycles + 1
-					car:PivotTo(CFrame.lookAt(tp - dir * 45 + Vector3.new(0, 1, 0), tp + dir * 5))
+					glideCar(car, CFrame.lookAt(tp - dir * 45 + Vector3.new(0, 1, 0), tp + dir * 5))
+					phaseAt = os.clock()
 					setCarVelocity(car, dir * 200)
 					log(string.format("Thief cycle %d start gap=%.0f", cycles, gapDist))
 				elseif phase == "approach" then
@@ -2262,7 +2437,7 @@ local function runIceQuest()
 						task.wait(0.1)
 					end
 					local standPos = Vector3.new(spos.X, spos.Y + 3.2, spos.Z)
-					hrp.CFrame = CFrame.new(standPos, Vector3.new(target.X, target.Y + 1, target.Z))
+					glideChar(CFrame.new(standPos, Vector3.new(target.X, target.Y + 1, target.Z)))
 					I.teleports = I.teleports + 1
 					log(string.format("Ice tp #%d idx=%d target=%s stand=%s r=%.0f flatDist=%.0f groundOk=%s", I.teleports, idx, r0(target), r0(standPos), r or 8, flatDist, tostring(groundOk)))
 					I.lastPickup = -10
@@ -2582,7 +2757,7 @@ local function runRaceQuest()
 					end
 					local target = CFrame.new(gp + off + Vector3.new(0, 2.4, 0)) * (pivot - pivot.Position)
 					setCarVelocity(car, Vector3.zero)
-					car:PivotTo(target)
+					glideCar(car, target)
 					R.teleports = R.teleports + 1
 					if stateChanged then
 						R.sameStateTries = 0
@@ -2591,7 +2766,7 @@ local function runRaceQuest()
 					end
 					R.lastTpGate = idx
 					R.lastTpLap = R.lap
-					R.lastTpAt = now
+					R.lastTpAt = os.clock()
 					log(string.format("Race tp #%d lap=%d gate=%d -> %s (was dist=%.0f, off=%d)", R.teleports, R.lap, idx, r0(gp + off), flatD, tries))
 				end
 			end)
@@ -2853,6 +3028,19 @@ local function runCrystalHuntQuest()
 			end
 		end
 		return best, bestD
+	end
+
+	-- FIX: ambil lewat prompt "Ambil" (sama seperti manual), remote cuma cadangan
+	local function takeCrystal(id)
+		local hrp = getRoot()
+		local prompt = findAmbilPrompt(hrp.Position, 14)
+		if prompt then
+			nudge()
+			pressPrompt(prompt)
+		else
+			ChristmasQuestRemote:FireServer("CrystalTake", id)
+		end
+		C.awaitAt = os.clock()
 	end
 
 	log("Hunt: mulai count=" .. tostring(C.count) .. "/" .. tostring(C.total) .. " active=" .. tostring(C.huntActive)
@@ -3119,6 +3307,33 @@ local function runCrystalHuntQuest()
 				return
 			end
 
+			-- FIX: prompt Ambil ada di dekat kita tapi CrystalShow terlewat
+			if #C.takeQueue == 0 then
+				local prompt = findAmbilPrompt(hrp.Position, 14)
+				if prompt and (C.promptTries or 0) < 5 then
+					if C.promptRef ~= prompt then
+						C.promptRef = prompt
+						C.promptTries = 0
+						C.promptReadyAt = now + CRYSTAL_SHOW_DELAY
+						log(string.format("Hunt: prompt Ambil tanpa CrystalShow, tunggu %.0fs", CRYSTAL_SHOW_DELAY))
+					end
+					hrp.AssemblyLinearVelocity = Vector3.zero
+					C.lastStep = now
+					if now >= C.promptReadyAt then
+						C.promptTries = C.promptTries + 1
+						C.takes = C.takes + 1
+						nudge()
+						pressPrompt(prompt)
+						C.promptReadyAt = os.clock() + CRYSTAL_TAKE_RETRY
+					else
+						task.wait(0.15)
+					end
+					return
+				elseif prompt and C.promptRef ~= prompt then
+					C.promptTries = 0
+				end
+			end
+
 			-- 1) Kristal yang sudah show / antre diambil
 			if #C.takeQueue > 0 then
 				local id = C.takeQueue[1]
@@ -3147,7 +3362,7 @@ local function runCrystalHuntQuest()
 					if now - C.awaitAt > CRYSTAL_TAKE_RETRY then
 						C.awaitAt = now
 						C.retries = C.retries + 1
-						ChristmasQuestRemote:FireServer("CrystalTake", id)
+						takeCrystal(id)
 						log("Hunt: retry CrystalTake " .. tostring(id) .. " (#" .. tostring(C.retries) .. ")")
 						task.wait(0.25)
 					end
@@ -3155,7 +3370,7 @@ local function runCrystalHuntQuest()
 					C.awaitingTake = id
 					C.awaitAt = now
 					C.takes = C.takes + 1
-					ChristmasQuestRemote:FireServer("CrystalTake", id)
+					takeCrystal(id)
 					log(string.format("Hunt: Fire CrystalTake %s (dist=%.1f, sejakShow=%.1fs)", tostring(id), fd, now - cinfo.at))
 					task.wait(0.25)
 				else
@@ -3545,7 +3760,7 @@ local function runSnowmanHuntQuest()
 		local baseY = c.Position.Y - c.Size.Y / 2
 		local dest = Vector3.new(c.Position.X + dir.X * D, baseY + 3.2, c.Position.Z + dir.Z * D)
 		if flatDist(pp, c.Position) > D + 3 then
-			hrp.CFrame = CFrame.new(dest)
+			glideChar(CFrame.new(dest))
 			A.teleports = A.teleports + 1
 			task.wait(0.45)
 			hrp = getRoot()
@@ -3553,7 +3768,7 @@ local function runSnowmanHuntQuest()
 				return false
 			end
 			if flatDist(hrp.Position, c.Position) > D + 4 then
-				hrp.CFrame = CFrame.new(dest)
+				glideChar(CFrame.new(dest))
 				task.wait(0.2)
 				hrp = getRoot()
 				if not hrp then
@@ -4098,7 +4313,8 @@ local function chapter3Completed()
 	if step and step >= 105 then
 		return true
 	end
-	if LocalPlayer:GetAttribute("BossDefeated") == true and LocalPlayer:GetAttribute("BossQuest") == "done" then
+	-- FIX: setelah menang, HUD kosong sesaat bukan berarti tamat (Santa belum)
+	if not Q.santaPending and LocalPlayer:GetAttribute("BossDefeated") == true and LocalPlayer:GetAttribute("BossQuest") == "done" then
 		local h = getHud()
 		if LocalPlayer:GetAttribute("InBossFight") ~= true and h.title == "" and (not h.wpVisible or h.wp == "") then
 			return true
@@ -4135,7 +4351,7 @@ local function ch3TeleportRaw(pos)
 	if not hrp then
 		return false
 	end
-	hrp.CFrame = CFrame.new(pos)
+	glideChar(CFrame.new(pos))
 	hrp.AssemblyLinearVelocity = Vector3.new(0, 0, 0)
 	hrp.AssemblyAngularVelocity = Vector3.new(0, 0, 0)
 	return true
@@ -4417,7 +4633,7 @@ local function ch3RunFightAttempt(bf, budget)
 		end
 	end)
 
-	local renderConn = RunService.RenderStepped:Connect(function()
+	local renderConn = RunService.RenderStepped:Connect(function(dt)
 		if not S.active then
 			return
 		end
@@ -4430,8 +4646,15 @@ local function ch3RunFightAttempt(bf, budget)
 		if not hrp then
 			return
 		end
-		if (hrp.Position - H.pos).Magnitude > 0.05 then
-			hrp.CFrame = CFrame.new(H.pos)
+		-- FIX: dodge juga digeser maksimal TWEEN_SPEED, bukan snap
+		local delta = H.pos - hrp.Position
+		if delta.Magnitude > 0.05 then
+			local step = TWEEN_SPEED * math.min(dt, 0.1)
+			if delta.Magnitude > step then
+				hrp.CFrame = CFrame.new(hrp.Position + delta.Unit * step)
+			else
+				hrp.CFrame = CFrame.new(H.pos)
+			end
 		end
 		hrp.AssemblyLinearVelocity = Vector3.new(0, 0, 0)
 		hrp.AssemblyAngularVelocity = Vector3.new(0, 0, 0)
@@ -4447,7 +4670,7 @@ local function ch3RunFightAttempt(bf, budget)
 		-- 1) Parry plan (move ke posisi aman dekat impact, fire Parry 0.24s sebelum impact)
 		local plan = S.plan
 		if plan then
-			if not plan.moved and srv >= plan.impact - 0.36 then
+			if not plan.moved and srv >= plan.impact - 0.55 then
 				plan.moved = true
 				local cur = curPos()
 				local dir = Vector3.new(cur.X - plan.pos.X, 0, cur.Z - plan.pos.Z)
@@ -4558,7 +4781,7 @@ local function ch3RunFightAttempt(bf, budget)
 		if S.pending then
 			local p = S.pending
 			setHoverPos(Vector3.new(p.x, 0, p.z), BOSS_ALT_SNOW)
-			if now >= p.readyAt and now >= S.nextPickupAt then
+			if now >= p.readyAt and now >= S.nextPickupAt and (curPos() - hover.pos).Magnitude < 2 then
 				local surface = Vector3.new(p.x, BOSS_PICKUP_Y, p.z)
 				local ok, err = pcall(function()
 					PickupRequest:FireServer(surface)
@@ -4675,6 +4898,7 @@ local function runBossFightQuest()
 			log("Ch3 Boss: fight aktif (InBossFight=true) -> jalankan controller")
 			local outcome = ch3RunFightAttempt(bf, BOSS_FIGHT_BUDGET)
 			if outcome == "win" then
+				Q.santaPending = true
 				waitFor(function()
 					return LocalPlayer:GetAttribute("BossDefeated") == true
 						or LocalPlayer:GetAttribute("BossQuest") == "done"
@@ -4752,6 +4976,14 @@ local function ch3ResetCharacter()
 end
 
 -- Teleport ke Santa di kota lalu selesaikan dialog (3x Return) sampai Scene ch3_gift masuk.
+-- FIX: posisi Santa diambil dari waypoint game; koordinat hardcode cuma cadangan.
+local function ch3SantaPos()
+	if Q.currentWpName == "Santa" and typeof(Q.currentWpTarget) == "Vector3" then
+		return Q.currentWpTarget
+	end
+	return getWaypointTarget("Santa", Q.wpTargets["Santa"] or SANTA_FALLBACK_POS)
+end
+
 local function ch3TalkToSanta()
 	for attempt = 1, 4 do
 		if cooldownLeft() > 0 then
@@ -4761,7 +4993,10 @@ local function ch3TalkToSanta()
 		if not npc or not prompt then
 			-- Mungkin belum ter-stream; dekati lokasi Santa di kota.
 			log("Ch3 Santa: NPC belum terlihat, teleport ke lokasi Santa")
-			teleportTo(SANTA_FALLBACK_POS + Vector3.new(0, 3, 4))
+			local santaPos = ch3SantaPos()
+			log(string.format("Ch3 Santa: menuju %.0f,%.0f,%.0f (jarak %.0f)", santaPos.X, santaPos.Y, santaPos.Z,
+				(getRoot().Position - santaPos).Magnitude))
+			teleportTo(santaPos + Vector3.new(0, 3, 4))
 			npc, prompt = waitForChristmasNpc("XMAS_SANTA", 15)
 		end
 		if npc and prompt then
@@ -4817,6 +5052,7 @@ end
 local function runReturnToSanta()
 	Q.ch3 = Q.ch3 or {}
 	Q.ch3.phase = "santa"
+	Q.santaPending = true
 	-- Kalau cutscene (outro menang / hadiah) masih jalan saat script masuk, skip dulu.
 	if findSkipButton() then
 		log("Ch3 Santa: cutscene aktif -> skip dulu")
@@ -4834,8 +5070,8 @@ local function runReturnToSanta()
 			ok = ch3ResetCharacter()
 		end
 		if not ok then
-			log("Ch3 Santa: GAGAL keluar otherworld")
-			return false
+			-- FIX: jangan berhenti di sini, tetap coba jalan ke waypoint Santa
+			log("Ch3 Santa: GAGAL keluar otherworld, tetap lanjut ke Santa")
 		end
 		log("Ch3 Santa: respawn di kota ok")
 	end
