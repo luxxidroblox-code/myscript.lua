@@ -1,27 +1,3 @@
--- CDID Christmas Quest Automation (Chapter 1 + Chapter 2 + Chapter 3 sampai tamat)
--- Chapter 1 : Santa, Witness, Gatekeeper, Snowball Traffic 20/20 (KeyTake 1/3),
---             Snowman build (twigs + roll + stack + decorate) + Affinity 100% (pecahan 2/3),
---             Thief chase 5x (mobil sendiri, bump dari belakang) + KeyTake 3/3, Final gate.
--- Chapter 2 : Masuk gerbang (dialog 2 pilihan "enter"), Elder dialog, Lantern puzzle (5 ronde),
---             Ice cracks 8/8, Spawn mobil + Race 3 lap, Crystal hunt 12/12 (anti-cheat aware),
---             Finale stage 8/9 (lock InsertKey + portal).
--- Chapter 3 : Boss Ondel-Ondel di stadion es (dodge slam/boulder/sweep, sembunyi di pilar saat storm,
---             parry Q buat reflect + stagger, pickup snowball + throw ke kepala saat stagger,
---             retry lobby kalau kalah) -> post-win reset character keluar otherworld ->
---             teleport ke Santa di kota -> dialog -> Scene ch3_gift (cutscene hadiah) -> tamat.
---
--- Catatan anti-cheat:
---   Toast "Kamu pindahnya kecepetan buat quest ini. Coba lagi N detik lagi."
---   -> listener global mencatat cooldownUntil = now + N + 1.5s.
---   -> selama cooldown TIDAK teleport / TIDAK aksi; tunggu sampai habis lalu ulangi aksi yang sama di tempat.
---
--- Catatan pemakaian:
---   Script bisa dijalankan dari awal quest maupun di-resume dari tengah (membaca HUD chapter/title/progress
---   + attribute BossDefeated/BossQuest/InBossFight/XmasOtherWorld). Misal mulai saat HUD Chapter 2 ->
---   otomatis selesaiin Chapter 2 -> lanjut Chapter 3 (boss) -> balikin hadiah ke Santa. Kalau Chapter 3
---   sudah tamat, script cuma mendeteksi selesai lalu berhenti tanpa aksi apa pun.
---   Semua stage memakai remote event yang sama seperti yang sudah diverifikasi live.
-
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local VirtualInputManager = game:GetService("VirtualInputManager")
@@ -42,10 +18,6 @@ local ThrowRequest = SnowballRemotes:WaitForChild("ThrowRequest")
 local ChargeStart = SnowballRemotes:WaitForChild("ChargeStart")
 local SnowballShared = require(ReplicatedStorage:WaitForChild("CDID_ChristmasEvent"):WaitForChild("SnowballSystem"):WaitForChild("Shared"))
 
--- Snowball "asli" = ada Tool ber-atribut SnowballTool di karakter (atau backpack,
--- lalu di-equip). Atribut Snowballs bisa basi (>0 tanpa Tool) setelah transisi/
--- reset chapter; server menolak ThrowRequest diam-diam saat Tool tidak ada.
--- Semua stage snowball harus cek Tool (bukan atribut) dan pickup ulang saat habis.
 local function countSnowballToolsIn(container)
 	local n = 0
 	if container then
@@ -97,18 +69,17 @@ local ELDER_FALLBACK = Vector3.new(-15000, 1347.8074951171875, -8432)
 local THIEF_FALLBACK = Vector3.new(-9211.900390625, 1343.699951171875, -7968.89990234375)
 local THIEF_START_POS = Vector3.new(-10584.3, 1382.5, -9982.4)
 
--- State global (juga disimpan di _G.ChristmasAuto supaya bisa diintip/debug dari executor lain)
 local Q = {
 	log = {},
 	startedAt = os.clock(),
 	cooldownUntil = 0,
 	lastToast = "",
-	ch2 = nil,            -- tabel Ch2 terakhir {chapter, pieces, stage, open}
+	ch2 = nil,
 	ch2Entered = false,
 	lastScene = nil,
 	lastSceneKey = nil,
 	scenes = {},
-	wpTargets = {},       -- name -> Vector3
+	wpTargets = {},
 	currentWpName = nil,
 	currentWpTarget = nil,
 	crystalCount = 0,
@@ -116,9 +87,9 @@ local Q = {
 	ch1Pieces = 0,
 	ch2Ended = false,
 	ch3Gift = false,
-	hudStep = nil,         -- dari event Hud({step=...}); 105 = Chapter 3 tamat
+	hudStep = nil,
 	hudData = nil,
-	ch3 = nil,             -- state Chapter 3 {phase = "boss"|"santa"}
+	ch3 = nil,
 	done = false,
 }
 _G.ChristmasAuto = Q
@@ -188,7 +159,6 @@ local function noteCooldown(msg)
 	return nil
 end
 
--- Listener global: mencatat cooldown, state Chapter 2, scene, waypoint, dan progress kristal.
 local globalCqConn = ChristmasQuestRemote.OnClientEvent:Connect(function(kind, data)
 	if kind == "Toast" and type(data) == "string" then
 		Q.lastToast = data
@@ -252,9 +222,6 @@ local globalCqConn = ChristmasQuestRemote.OnClientEvent:Connect(function(kind, d
 	end
 end)
 
--- ============================================================================
--- Helper umum: karakter, HUD, teleport, dialog, cutscene
--- ============================================================================
 local function getRoot()
 	local char = LocalPlayer.Character or LocalPlayer.CharacterAdded:Wait()
 	return char:WaitForChild("HumanoidRootPart")
@@ -275,8 +242,6 @@ local function getHud()
 	local obj = corner and corner:FindFirstChild("Objective")
 	local wp = cq and cq:FindFirstChild("Waypoint")
 	local place = wp and wp:FindFirstChild("Place", true)
-	-- Teks waypoint bisa basi walau frame Waypoint sudah disembunyikan (mis. setelah
-	-- Chapter 3 tamat: Visible=false tapi Place masih "Santa"), jadi cek Visible dulu.
 	local wpVisible = wp ~= nil and wp.Visible == true
 	local wpText = ""
 	if wpVisible and place then
@@ -290,8 +255,6 @@ local function getHud()
 		progress = textOf(obj and obj:FindFirstChild("Progress")),
 		wp = wpText,
 		wpVisible = wpVisible,
-		-- Teks Place apa adanya walau frame Waypoint tersembunyi (dipakai untuk lookup
-		-- target waypoint saat pemain sudah berdiri di dekat NPC/waypoint).
 		wpRaw = place and place.Text or "",
 	}
 end
@@ -326,23 +289,36 @@ local function getWaypointTarget(name, fallback)
 	return fallback
 end
 
--- ============================================================================
--- FIX: gerak tween (pengganti teleport instan) + helper prompt "Ambil"
--- ============================================================================
-local TWEEN_SPEED = 300 -- stud/detik. Kalau masih kena toast kecepetan, turunkan.
+local TWEEN_SPEED = 300
+local NPC_HOP = 100
+local NPC_WAIT = 1
 
--- Tween linear manual per frame: velocity dinolkan supaya gravitasi tidak menumpuk,
--- dan berhenti diam selama anti-cheat cooldown.
+local function holdStill(getCF, setCF, seconds)
+	local here = getCF()
+	local untilT = os.clock() + seconds
+	if cooldownLeft() > 0 then
+		log(string.format("Cooldown %.0fs, diam di tempat", cooldownLeft()))
+	end
+	while here and getCF() and (os.clock() < untilT or cooldownLeft() > 0) do
+		setCF(here)
+		RunService.Heartbeat:Wait()
+	end
+end
+
 local function glide(getCF, setCF, goal)
 	local start = getCF()
 	if not start then
 		return false
 	end
-	local budget = (goal.Position - start.Position).Magnitude / TWEEN_SPEED * 2 + 5
+	local dist = (goal.Position - start.Position).Magnitude
+	if dist > 50 then
+		log(string.format("Move cepat %.0f studs", dist))
+	end
+	local budget = dist / TWEEN_SPEED * 2 + 5
 	local deadline = os.clock() + budget
 	while os.clock() < deadline do
 		if cooldownLeft() > 0 then
-			waitCooldown()
+			holdStill(getCF, setCF, 0)
 			deadline = os.clock() + budget
 		end
 		local dt = RunService.Heartbeat:Wait()
@@ -359,6 +335,43 @@ local function glide(getCF, setCF, goal)
 		setCF(goal.Rotation + (cur.Position + delta.Unit * step))
 	end
 	log("Tween timeout")
+	return false
+end
+
+local function hopToNpc(goal)
+	if cooldownLeft() > 0 then
+		waitCooldown()
+	end
+	local char = LocalPlayer.Character
+	local hrp = char and char:FindFirstChild("HumanoidRootPart")
+	if not hrp then
+		return false
+	end
+	local function getCF()
+		return hrp.Parent and hrp.CFrame or nil
+	end
+	local function setCF(cf)
+		hrp.CFrame = cf
+		hrp.AssemblyLinearVelocity = Vector3.zero
+		hrp.AssemblyAngularVelocity = Vector3.zero
+	end
+	local dist = (goal.Position - hrp.Position).Magnitude
+	log(string.format("Move NPC %.0f studs (~%.0fs)", dist, math.ceil(dist / NPC_HOP) * NPC_WAIT))
+	for _ = 1, math.ceil(dist / NPC_HOP) * 2 + 5 do
+		if not hrp.Parent then
+			return false
+		end
+		local delta = goal.Position - hrp.Position
+		if delta.Magnitude < 1 then
+			return true
+		end
+		local last = delta.Magnitude <= NPC_HOP
+		setCF(last and goal or goal.Rotation + (hrp.Position + delta.Unit * NPC_HOP))
+		holdStill(getCF, setCF, NPC_WAIT)
+		if last then
+			return true
+		end
+	end
 	return false
 end
 
@@ -395,8 +408,6 @@ local function glideCar(car, goal)
 	end, goal)
 end
 
--- Turun dari kursi dengan lompat (Sit=false saja tidak selalu melepas SeatWeld,
--- akibatnya gerakan berikutnya ikut menyeret mobil).
 local function leaveSeat()
 	local hum = getHum()
 	if not hum or not (hum.Sit or hum.SeatPart) then
@@ -412,7 +423,7 @@ local function leaveSeat()
 	task.wait(0.5)
 end
 
-local function teleportTo(target)
+local function teleportTo(target, toNpc)
 	local root = getRoot()
 	leaveSeat()
 	local goal = nil
@@ -428,13 +439,15 @@ local function teleportTo(target)
 		end
 	end
 	if goal and root then
-		glideChar(goal)
+		if toNpc then
+			hopToNpc(goal)
+		else
+			glideChar(goal)
+		end
 	end
 	task.wait(0.25)
 end
 
--- Jalan asli beberapa stud lalu balik: prompt Ambil baru bisa dipakai setelah
--- karakter bergerak.
 local function nudge()
 	local hum = getHum()
 	local root = getRoot()
@@ -483,7 +496,6 @@ local function findAmbilPrompt(pos, radius)
 	return best, bestPos
 end
 
--- Tekan prompt seperti pemain (tahan sesuai HoldDuration); fireproximityprompt cadangan.
 local function pressPrompt(prompt)
 	local ok = pcall(function()
 		prompt:InputHoldBegin()
@@ -525,9 +537,6 @@ local function clickButton(btn)
 	end
 end
 
--- ContinuePrompt ("Lanjut ke chapter berikutnya?" / "Mau lanjut?") muncul di
--- PlayerGui.ChristmasContinue.Screen (Content/Buttons/Yes|No). Klik Yes supaya
--- travel ke situs berikutnya jalan (dipakai saat resume / pindah chapter).
 local function acceptContinuePrompt()
 	local cc = PlayerGui:FindFirstChild("ChristmasContinue")
 	local screen = cc and cc:FindFirstChild("Screen")
@@ -557,8 +566,6 @@ local function isDialogOpen()
 	return txt ~= nil and txt.Visible
 end
 
--- Menyelesaikan dialog. choiceAction dikirim eksplisit lewat NpcDialog Finish(id).
--- Kalau anti-cheat cooldown aktif di tengah dialog: berhenti menekan (return false).
 local function finishDialog(choiceAction, maxSteps, stepWait)
 	local waitStart = os.clock()
 	while not isDialogOpen() and os.clock() - waitStart < 4 do
@@ -631,9 +638,6 @@ local function skipCutscene(timeout)
 	return false
 end
 
--- ============================================================================
--- Helper NPC / prompt
--- ============================================================================
 local function getChapter2Folder()
 	local ev = workspace:FindFirstChild("Event")
 	local xmas = ev and ev:FindFirstChild("Christmas")
@@ -657,7 +661,6 @@ local function findPromptInNpc(npc)
 	return nil
 end
 
--- Cari NPC di Event.Christmas (termasuk di dalam folder Chapter2) secara rekursif.
 local function findChristmasNpc(name)
 	local ev = workspace:FindFirstChild("Event")
 	local xmas = ev and ev:FindFirstChild("Christmas")
@@ -684,15 +687,13 @@ local function waitForChristmasNpc(name, timeout)
 	return nil, nil
 end
 
--- Bicara ke NPC lalu selesaikan dialog. Anti-cheat cooldown ditangani global:
--- tunggu cooldown di tempat, lalu ulangi prompt yang sama.
 local function promptAndFinishNpc(npcName, targetPos, choiceAction, maxDialogSteps)
 	for attempt = 1, 6 do
 		if cooldownLeft() > 0 then
 			waitCooldown()
 		end
 		if targetPos then
-			teleportTo(targetPos)
+			teleportTo(targetPos, true)
 		end
 		local npc, prompt = waitForChristmasNpc(npcName, 15)
 		if not npc or not prompt then
@@ -700,7 +701,7 @@ local function promptAndFinishNpc(npcName, targetPos, choiceAction, maxDialogSte
 			break
 		end
 		if not targetPos then
-			teleportTo(npc)
+			teleportTo(npc, true)
 		end
 		fireproximityprompt(prompt)
 
@@ -735,12 +736,6 @@ local function promptAndFinishNpc(npcName, targetPos, choiceAction, maxDialogSte
 	return false
 end
 
--- ============================================================================
--- CHAPTER 1 - Step 4: Snowball Traffic 20/20 + KeyTake (pecahan 1/3)
--- ============================================================================
--- Ambil kunci di drop: hanya FireServer("KeyTake") saat cooldown sudah habis.
--- Selama cooldown tetap diam di tempat drop, lalu retry KeyTake di tempat yang sama.
--- (KeyTake berulang saat cooldown dulu memperpanjang lock anti-cheat.)
 local function takeKeyAtDrop(dropPos, isDone, timeout)
 	local deadline = os.clock() + (timeout or 30)
 	while os.clock() < deadline and not isDone() do
@@ -748,7 +743,6 @@ local function takeKeyAtDrop(dropPos, isDone, timeout)
 		if left > 0 then
 			task.wait(math.min(1.0, left))
 		else
-			-- FIX: turun dari mobil dulu, walau sudah dekat titik drop
 			leaveSeat()
 			local root = getRoot()
 			local radius = dropPos and 30 or 150
@@ -759,7 +753,6 @@ local function takeKeyAtDrop(dropPos, isDone, timeout)
 				task.wait(0.4)
 			end
 			if cooldownLeft() <= 0 and not isDone() then
-				-- FIX: gerak dulu, lalu tekan prompt Ambil; remote hanya cadangan
 				nudge()
 				local prompt = findAmbilPrompt(getRoot().Position, 14)
 				if prompt then
@@ -792,7 +785,6 @@ local function runSnowballTrafficQuest()
 	local piece1Done = false
 	local sawDropToast = false
 
-	-- Resume: baca progress Poin n/20 dari HUD
 	local hud0 = getHud()
 	local p0, t0 = hud0.progress:match("Poin%s+(%d+)%s*/%s*(%d+)")
 	if p0 and t0 then
@@ -857,7 +849,6 @@ local function runSnowballTrafficQuest()
 	end)
 
 	local function getSnowballs()
-		-- Jumlah Tool Snowball aktif (atribut Snowballs bisa basi tanpa Tool).
 		return snowballToolCount()
 	end
 
@@ -922,7 +913,6 @@ local function runSnowballTrafficQuest()
 
 	while points < total and not piece1Done and os.clock() < deadline do
 		if cooldownLeft() > 0 then
-			-- diam di tempat sampai cooldown habis, jangan lempar/apaper lagi
 			task.wait(math.min(0.3, cooldownLeft()))
 			lastTick = os.clock()
 		else
@@ -957,8 +947,6 @@ local function runSnowballTrafficQuest()
 		while not keyDropPos and not piece1Done and os.clock() < dropWait do
 			task.wait(0.1)
 		end
-		-- Resume saat Poin sudah 20/20 tapi kunci belum diambil: event KeyDrop sudah lewat,
-		-- jadi pakai waypoint HUD (menunjuk ke kunci) atau pinggir jalan sebagai posisi drop.
 		if not keyDropPos and points >= total and Q.currentWpTarget then
 			keyDropPos = Q.currentWpTarget
 			log("Traffic resume 20/20: pakai waypoint " .. tostring(Q.currentWpName) .. " sebagai drop")
@@ -977,9 +965,6 @@ local function runSnowballTrafficQuest()
 	return piece1Done
 end
 
--- ============================================================================
--- CHAPTER 1 - Step 5: Snowman build + Affinity 100% (pecahan 2/3)
--- ============================================================================
 local function findOwnSnowmanModel()
 	local ce = workspace:FindFirstChild("CDID_ChristmasEvent")
 	local containers = { ce and ce:FindFirstChild("Snowmen"), workspace:FindFirstChild("Snowmen"), workspace }
@@ -1002,10 +987,6 @@ local function findOwnSnowmanModel()
 	return nil
 end
 
--- Fase build: ambil ranting (SnowmanTwigs < 2), rolling (StartRoll -> SnowmanRollProgress),
--- PlaceBase / Stack, lalu Decorate sampai atribut SnowmanQuest == "built".
--- Roll: teleport hop radius 14 di sekitar lapangan; kalau progress macet > 4s,
--- fallback jalan kaki (Hum:MoveTo) ~3s.
 local function runSnowmanBuild(snowFieldPos)
 	if LocalPlayer:GetAttribute("SnowmanQuest") == "built" then
 		return true
@@ -1037,7 +1018,6 @@ local function runSnowmanBuild(snowFieldPos)
 		else
 			local now = os.clock()
 
-			-- 1) ranting
 			if (LocalPlayer:GetAttribute("SnowmanTwigs") or 0) < 2 and now - lastTwigAt >= 0.5 then
 				local ce = workspace:FindFirstChild("CDID_ChristmasEvent")
 				local twigsFolder = ce and ce:FindFirstChild("SnowmanTwigs") or workspace:FindFirstChild("SnowmanTwigs")
@@ -1066,7 +1046,6 @@ local function runSnowmanBuild(snowFieldPos)
 				end
 			end
 
-			-- 2) rolling / stacking
 			if step == "RollBottom" or step == "RollMiddle" or step == "RollHead" then
 				local rollProg = LocalPlayer:GetAttribute("SnowmanRollProgress")
 				if rollProg == nil then
@@ -1093,7 +1072,6 @@ local function runSnowmanBuild(snowFieldPos)
 						lastRollChangeAt = now
 					end
 					if now - lastRollChangeAt > 4.0 then
-						-- progress macet: fallback jalan kaki sekitar 3 detik
 						walkUntil = now + 3.0
 						lastRollChangeAt = now
 						log("Snowman roll macet, fallback jalan kaki 3s")
@@ -1120,7 +1098,6 @@ local function runSnowmanBuild(snowFieldPos)
 					end
 				end
 			elseif step and step ~= "Done" then
-				-- 3) decorate / tahap lain
 				if now - lastDecorateAt >= 0.45 then
 					local sm = findOwnSnowmanModel()
 					if sm then
@@ -1144,13 +1121,6 @@ local function runSnowmanBuild(snowFieldPos)
 	return ok
 end
 
--- Fase affinity: ikuti FriendWish.
---   pat   -> teleport dekat snowman lalu SnowmanAction PetPat(sm)
---   fight -> pickup snowball tiap 1.05s, throw ke sm.Head tiap 0.75s
---   hide  -> tunggu FriendNote "giggle" (index 1-based ke spots) -> tp ke spots[index] -> FriendCheck(index)
---   race  -> tunggu FriendNote "go" -> tp ke finish
---   lain  -> teleport dekat snowman lalu PetPlay(sm)
--- Selesai saat Scene ch1_friend pieces>=2 / HUD title 2/3 (tanpa KeyTake).
 local function runSnowmanAffinity(snowFieldPos)
 	local S = {
 		running = true,
@@ -1260,7 +1230,6 @@ local function runSnowmanAffinity(snowFieldPos)
 		local hum = char and char:FindFirstChildOfClass("Humanoid")
 		local sm = findSnowman()
 
-		-- sinkronisasi wish dari atribut snowman (kalau script mulai di tengah wish)
 		if sm then
 			local a = sm:GetAttribute("FriendWish")
 			if a == nil or a == "" then
@@ -1296,7 +1265,6 @@ local function runSnowmanAffinity(snowFieldPos)
 						lastAction = now
 					end
 				elseif wish.kind == "fight" then
-					-- Cek Tool Snowball (atribut Snowballs bisa basi tanpa Tool).
 					local tools = snowballToolCount()
 					if tools < 2 and now - lastPickup >= 1.05 then
 						PickupRequest:FireServer(getSnowGroundPos(hrp.Position))
@@ -1336,7 +1304,6 @@ local function runSnowmanAffinity(snowFieldPos)
 						lastAction = now
 					end
 				else
-					-- play / jenis lain: dekatkan diri lalu PetPlay
 					if now - lastAction >= 1.0 then
 						if dist > 8 then
 							glideChar(CFrame.new(smPos + Vector3.new(2, 3, 0)))
@@ -1354,7 +1321,6 @@ local function runSnowmanAffinity(snowFieldPos)
 			end
 		end
 
-		-- KeyDrop piece2 (kalau ada): tunggu cooldown, tp ke drop hanya setelah cooldown habis, lalu KeyTake
 		if S.dropPos and not S.piece2 then
 			if cooldownLeft() > 0 then
 				task.wait(math.min(0.2, cooldownLeft()))
@@ -1415,9 +1381,6 @@ local function runSnowmanQuest()
 	return runSnowmanAffinity(snowFieldPos)
 end
 
--- ============================================================================
--- Helper mobil sendiri (spawn lewat Spawner UI + duduk di DriveSeat)
--- ============================================================================
 local function findOwnCar()
 	local vehicles = workspace:FindFirstChild("Vehicles")
 	if not vehicles then
@@ -1550,9 +1513,6 @@ local function setCarVelocity(car, vel)
 	end
 end
 
--- ============================================================================
--- CHAPTER 1 - Step 6: Mobil Pencuri (tabrak dari belakang 5x) + KeyTake (3/3)
--- ============================================================================
 local function getThief()
 	local ct = workspace:FindFirstChild("ChristmasThief")
 	if not ct then
@@ -1561,11 +1521,6 @@ local function getThief()
 	return ct:FindFirstChild("Car7") or ct:FindFirstChildWhichIsA("Model")
 end
 
--- Bawa mobil sendiri (dengan pemain duduk di DriveSeat) ke titik spawn pencuri
--- (Waypoint "Mobil pencuri"). Server men-spawn Workspace.ChristmasThief saat pemain
--- berada di titik itu. PivotTo pertama bisa gagal kalau mobil baru di-spawn dan
--- script A-Chassis belum selesai inisialisasi (mobil balik ke tempat spawn), jadi
--- posisi dicek ulang dan PivotTo diulang sampai mobil benar-benar dekat start.
 local function parkCarAtThiefStart(car, seat, tries)
 	local triesN = tries or 48
 	for attempt = 1, triesN do
@@ -1637,7 +1592,6 @@ local function runThiefCarQuest()
 		end
 	end)
 
-	-- FIX: karung sudah jatuh (event KeyDrop bisa terlewat) -> langsung ambil
 	local function sackDropped()
 		local h = getHud()
 		return (h.detail .. h.task .. h.progress):find("Karungnya jatuh") ~= nil
@@ -1666,7 +1620,6 @@ local function runThiefCarQuest()
 	local hum = getHum()
 	log("Thief quest: seated=" .. tostring(seated) .. " car=" .. car:GetFullName())
 
-	-- Kalau pencuri belum muncul: taruh mobil di titik start chase (posisi yang sudah terbukti)
 	if not getThief() then
 		seated, hum = seatInCar(car)
 		task.wait(0.4)
@@ -1683,7 +1636,6 @@ local function runThiefCarQuest()
 
 	while os.clock() < deadline and not S.piece3 do
 		if (S.dropPos or sackDropped()) and not S.piece3 then
-			-- karung jatuh: turun dari mobil, tunggu cooldown (kalau ada), ambil kunci di drop
 			setCarVelocity(car, Vector3.zero)
 			takeKeyAtDrop(S.dropPos, piece3Done, 60)
 		elseif cooldownLeft() > 0 then
@@ -1748,8 +1700,6 @@ local function runThiefCarQuest()
 					end
 				end
 			else
-				-- Pencuri belum ada (mis. setelah ChaseStop / cooldown): kembalikan mobil
-				-- ke titik start chase kalau sudah jauh, lalu tunggu spawn berikutnya.
 				setCarVelocity(car, Vector3.zero)
 				phase = "wait"
 				lastPos = nil
@@ -1768,11 +1718,7 @@ local function runThiefCarQuest()
 	return S.piece3
 end
 
--- ============================================================================
--- CHAPTER 1 -> CHAPTER 2: Final gate (dialog 1 + dialog 2 pilih "enter")
--- ============================================================================
 local function runFinalGate()
-	-- Dialog 1: gatekeeper menyatukan ketiga pecahan kunci -> Scene ch1_end, Ch2 stage 5
 	local function ch2Stage()
 		return Q.ch2 and tonumber(Q.ch2.stage) or 0
 	end
@@ -1799,8 +1745,6 @@ local function runFinalGate()
 		return true
 	end
 
-	-- Dialog 2: pilihan "enter". Kalau klik enter kena anti-cheat Toast:
-	-- tunggu cooldown DI TEMPAT tanpa teleport, lalu fire ulang prompt yang sama dan pilih enter lagi.
 	for attempt = 1, 7 do
 		if cooldownLeft() > 0 then
 			waitCooldown()
@@ -1812,7 +1756,7 @@ local function runFinalGate()
 		else
 			local root = getRoot()
 			if flatDist(root.Position, CH1_GATE_POS) > 15 then
-				teleportTo(CH1_GATE_POS)
+				teleportTo(CH1_GATE_POS, true)
 			end
 			fireproximityprompt(prompt)
 			local opened = waitFor(isDialogOpen, 2.5, 0.1)
@@ -1839,9 +1783,6 @@ local function runFinalGate()
 	return enteredChapter2()
 end
 
--- ============================================================================
--- CHAPTER 2 - Step 1: Dialog XMAS_ELDER (warga desa MisterOtnas) -> stage 7
--- ============================================================================
 local function runElderDialog()
 	local hud0 = getHud()
 	if hud0.title:find("Kunci penjara") or (Q.ch2 and tonumber(Q.ch2.stage or 0) >= 7) then
@@ -1867,11 +1808,10 @@ local function runElderDialog()
 		if cooldownLeft() > 0 then
 			waitCooldown()
 		end
-		-- tunggu cutscene/travel selesai dulu
 		skipCutscene(1)
 		local root = getRoot()
 		if flatDist(root.Position, target) > 10 then
-			teleportTo(target + Vector3.new(0, 3, 0))
+			teleportTo(target + Vector3.new(0, 3, 0), true)
 		end
 		local npc, prompt = waitForChristmasNpc("XMAS_ELDER", 8)
 		if not npc then
@@ -1892,7 +1832,7 @@ local function runElderDialog()
 		end
 		if npc and prompt then
 			if flatDist(getRoot().Position, npc:GetPivot().Position) > 12 then
-				teleportTo(npc:GetPivot().Position + Vector3.new(0, 3, 0))
+				teleportTo(npc:GetPivot().Position + Vector3.new(0, 3, 0), true)
 			end
 			fireproximityprompt(prompt)
 			local opened = waitFor(isDialogOpen, 3, 0.1)
@@ -1947,19 +1887,6 @@ local function runElderDialog()
 	return elderDone()
 end
 
--- ============================================================================
--- CHAPTER 2 - Step 3: Puzzle Lampion (5 ronde) -> pecahan 1/5
--- ============================================================================
--- Alur live yang terverifikasi:
---   * Prompt "Main lampion" ada di Chapter2.Lanterns.Stand (Chapter2Prompt) saat
---     sesi belum berjalan; fireproximityprompt -> sesi mulai (ronde 1).
---   * Server kirim LanternShow {sequence, step}; nyalakan lampion berurutan.
---     Setelah semua nyala (tunggu #seq*step + 0.35s), klik ClickDetector di
---     Lantern_<i>.Post sesuai urutan sequence, jeda 0.45s per klik.
---   * LanternPress {index, ok=false} -> salah, sesi reset ke ronde 1; token
---     lama dibatalkan dan menunggu LanternShow berikutnya.
---   * Selesai: Scene lantern_done / HUD "Kunci penjara 1/5" / progress "Retakan..."
--- Rounds: [4, 5, 6, 7, "DONOTOPEN"] (5 ronde).
 local function runLanternQuest()
 	local hud0 = getHud()
 	if hud0.title:find("1/5") or hud0.title:find("2/5") or hud0.title:find("3/5") or hud0.title:find("4/5") or hud0.title:find("5/5")
@@ -2132,19 +2059,6 @@ local function runLanternQuest()
 	return ok
 end
 
--- ============================================================================
--- CHAPTER 2 - Step 4: Retakan es (8/8) -> pecahan 2/5
--- ============================================================================
--- Alur live yang terverifikasi:
---   * Setelah lantern_done, client auto NextSite ke danau es; server kirim
---     IceStart {cracks, hits, need}; tiap retakan dihancurkan dengan lempar
---     snowball (PickupRequest/ThrowRequest) sebanyak `need` (4x).
---   * Berdiri di salju dekat retakan (cari titik salju via raycast), ambil
---     snowball (PickupRequest), lempar dengan aim: target + u*2.5, drop
---     25*t^2 (t = jarak/165), lalu IceHit {index, hits}.
---   * Retakan pecah -> IceCrack {index, position} utk retakan baru; IceStop /
---     Scene ice_done / HUD "Kunci penjara 2/5" / progress "Lap" = selesai.
---   * Anti-cheat Toast -> tunggu cooldown diam di tempat lalu lanjut.
 local function runIceQuest()
 	local hud0 = getHud()
 	if hud0.title:find("2/5") or hud0.title:find("3/5") or hud0.title:find("4/5") or hud0.title:find("5/5")
@@ -2326,8 +2240,6 @@ local function runIceQuest()
 		return false
 	end
 
-	-- Tunggu IceStart / lokasi siap. Kalau event terlewat (script mulai di tengah
-	-- stage), kirim Ready utk minta server resync, lalu fallback baca folder Crack_*.
 	local waitStart = os.clock()
 	local readySentAt = nil
 	local logWait = 0
@@ -2416,7 +2328,6 @@ local function runIceQuest()
 				end
 				local flatDelta = Vector3.new(target.X - hrp.Position.X, 0, target.Z - hrp.Position.Z)
 				local flatDist = flatDelta.Magnitude
-				-- FIX: tanpa filter ini ray bisa kena badan sendiri (groundOk=false palsu)
 				params.FilterDescendantsInstances = { char }
 				local under = workspace:Raycast(hrp.Position + Vector3.new(0, 2, 0), Vector3.new(0, -20, 0), params)
 				local groundOk = under ~= nil and SnowballShared.isSnowResult(under)
@@ -2444,15 +2355,11 @@ local function runIceQuest()
 					task.wait(0.5)
 					return
 				end
-				-- Cek Tool Snowball (atribut Snowballs bisa basi setelah transisi/reset;
-				-- server menolak ThrowRequest diam-diam kalau Tool tidak ada).
 				local tools = snowballToolCount()
 				local sb = LocalPlayer:GetAttribute("Snowballs") or 0
 				if tools > 0 then
 					I.staleSince = nil
 				elseif sb > 0 and I.staleSince and now - I.staleSince > 6.5 and now - (I.lastRespawnAt or -100) > 20 then
-					-- Atribut > 0 tapi Tool tak kunjung muncul (kemungkinan sudah MAX):
-					-- reset karakter sekali utk bersihkan state snowball basi.
 					I.lastRespawnAt = now
 					I.staleSince = nil
 					log(string.format("Ice: snowball basi (sb=%d tools=0) >6.5s, reset karakter", sb))
@@ -2500,17 +2407,6 @@ local function runIceQuest()
 	return ok
 end
 
--- ============================================================================
--- CHAPTER 2 - Step 5: Balapan gerbang putih 3 lap -> pecahan 3/5
--- ============================================================================
--- Alur live yang terverifikasi:
---   * ice_done -> auto NextSite -> RaceStart {gates (9), radius} + RaceState
---     {lap=0, nextGate=1} -> HUD "Kunci penjara 2/5" + "Lap 0/3".
---   * Spawn mobil sendiri (Spawner UI) lalu dudukkan pemain di DriveSeat.
---   * Mobil dipindahkan (PivotTo) ke gerbang nextGate dgn offset +2.4Y, velocity
---     dinolkan; kalau state tidak berubah > 0.75s, coba offset lain.
---   * Lewat gate 1 (lap 0 -> lap 1) memulai race; tiap RaceState baru -> pindah
---     ke gerbang berikutnya. Selesai: RaceStop + Scene race_done (3/5).
 local RACE_GATES_FALLBACK = {
 	Vector3.new(-13290, 1343.699951171875, -6860),
 	Vector3.new(-13480, 1343.699951171875, -6900),
@@ -2660,7 +2556,6 @@ local function runRaceQuest()
 		return false
 	end
 
-	-- Tunggu race dimulai (RaceStart datang setelah auto-travel selesai)
 	local waitStart = os.clock()
 	local lastWaitLog = 0
 	while not showDone() and #R.gates == 0 and os.clock() - waitStart < 60 do
@@ -2700,7 +2595,6 @@ local function runRaceQuest()
 	local seated = seatInCar(car)
 	log("Race: seated=" .. tostring(seated) .. " car=" .. car:GetFullName())
 
-	-- Kalau belum ada RaceState sama sekali, pakai hardcoded gates & mulai dari gate 1
 	if #R.gates == 0 then
 		R.gates = RACE_GATES_FALLBACK
 	end
@@ -2784,30 +2678,8 @@ local function runRaceQuest()
 	return ok
 end
 
--- ============================================================================
--- CHAPTER 2 - Step 6: Crystal hunt 12/12 -> pecahan 4/5 (stage 8, lock)
--- ============================================================================
--- Alur live yang terverifikasi (walk-hunt probe, 100 studs/s):
---   * Setelah race_done -> auto NextSite -> Arrived -> CrystalStart; HUD
---     "Kunci penjara 3/5" + "Kristal n/12. Dingin/Hangat/Panas! ...".
---   * JANGAN teleport: teleport memicu anti-cheat lockout ~240 dtk
---     ("Kamu pindahnya kecepetan buat quest ini"). Jalan kaki dengan CFrame
---     inkremental 100 studs/s TERBUKTI aman (11 kristal berturut-turut tanpa
---     Toast, termasuk CrystalTake setelah CrystalShow + 18 dtk).
---   * Waypoint "Kristal es" menunjuk kristal terdekat saat Hangat; server
---     mengirim CrystalShow {id, position} saat dekat. Kristal boleh diambil
---     (CrystalTake id) setelah show + 18 dtk; tunggu DIAM di kristal sampai
---     readyAt lalu Fire; retry tiap 2.5 dtk bila belum ada CrystalTaken.
---   * Bila di waypoint tapi CrystalShow tak kunjung datang (mis. resume saat
---     kristal sudah ter-show sebelum script hidup), menjauh 55 stud lalu balik
---     untuk memicu CrystalShow ulang.
---   * Tanpa waypoint: cek kandidat terdekat (termasuk koordinat spawn tetap
---     yang teramati), lalu patroli grid serpentine 180 stud antar titik.
---   * Anti-cheat Toast -> tunggu DIAM total sampai cooldown habis lalu kirim
---     ulang CrystalTake id yang sama di tempat.
---   * Selesai: Scene crystal_done / HUD "Kunci penjara 4/5" / Ch2 pieces 4.
 local CRYSTAL_HUNT_ANCHOR = Vector3.new(-14700, 1343.7, -6900)
-local CRYSTAL_WALK_SPEED = 100
+local CRYSTAL_WALK_SPEED = TWEEN_SPEED
 local CRYSTAL_SHOW_DELAY = 18.0
 local CRYSTAL_TAKE_RETRY = 2.5
 local CRYSTAL_WAYPOINT_STALE = 8.0
@@ -3030,7 +2902,6 @@ local function runCrystalHuntQuest()
 		return best, bestD
 	end
 
-	-- FIX: ambil lewat prompt "Ambil" (sama seperti manual), remote cuma cadangan
 	local function takeCrystal(id)
 		local hrp = getRoot()
 		local prompt = findAmbilPrompt(hrp.Position, 14)
@@ -3211,7 +3082,6 @@ local function runCrystalHuntQuest()
 		return false, d
 	end
 
-	-- Tunggu hunt benar-benar mulai (CrystalStart / HUD sudah menampilkan Kristal).
 	local waitStart = os.clock()
 	local lastWaitLog = 0
 	while not showDone() and not C.huntActive and os.clock() - waitStart < 45 do
@@ -3238,7 +3108,6 @@ local function runCrystalHuntQuest()
 		C.stopped = false
 	end
 
-	-- Resume: seed target waypoint dari state global kalau HUD masih menunjuk Kristal es.
 	if C.huntActive and not C.target then
 		local initTarget = nil
 		if hud0.wpVisible and hud0.wp:find("Kristal") and typeof(Q.wpTargets["Kristal es"]) == "Vector3" then
@@ -3307,7 +3176,6 @@ local function runCrystalHuntQuest()
 				return
 			end
 
-			-- FIX: prompt Ambil ada di dekat kita tapi CrystalShow terlewat
 			if #C.takeQueue == 0 then
 				local prompt = findAmbilPrompt(hrp.Position, 14)
 				if prompt and (C.promptTries or 0) < 5 then
@@ -3334,7 +3202,6 @@ local function runCrystalHuntQuest()
 				end
 			end
 
-			-- 1) Kristal yang sudah show / antre diambil
 			if #C.takeQueue > 0 then
 				local id = C.takeQueue[1]
 				local cinfo = C.shown[id]
@@ -3383,7 +3250,6 @@ local function runCrystalHuntQuest()
 				return
 			end
 
-			-- 2) Waypoint target (kristal terdekat saat Hangat)
 			if C.target then
 				local tpPos = C.target.pos
 				local tkey = keyOf(tpPos)
@@ -3458,7 +3324,6 @@ local function runCrystalHuntQuest()
 				return
 			end
 
-			-- 3) Goal kandidat / patroli
 			if C.goal then
 				local key = keyOf(C.goal)
 				local fd = flatDist(hrp.Position, C.goal)
@@ -3490,7 +3355,6 @@ local function runCrystalHuntQuest()
 				return
 			end
 
-			-- 4) Pilih kandidat terdekat unchecked, lalu patroli grid
 			local best, bestD = nearestCand(hrp.Position, now)
 			if best then
 				C.goal = best.pos
@@ -3531,23 +3395,6 @@ local function runCrystalHuntQuest()
 	return done
 end
 
--- ============================================================================
--- CHAPTER 2 - Step 6b: Snowman hunt (PonT) -> pecahan 5/5 (stage 8 lock)
--- ============================================================================
--- Alur live yang terverifikasi (driver snowAuto, run lama sukses 7 check):
---   * Setelah crystal_done -> auto ke Lapangan snowman; HUD masih "Kunci
---     penjara 4/5" tapi task "PonT itu snowman yang gemeteran...".
---   * Tiap snowman (SnowmanA/SnowmanB di workspace.SeasonalSnow.SnowmanField)
---     punya ProximityPrompt "Chapter2Prompt" -> HuntCheck(child).
---   * Salah: Toast "Cuma snowman biasa..." + event Frozen(2) -> tunggu beku
---     habis, jarak antar cek >= 3.2 dtk.
---   * PonT pindah: Toast "Ada yang pindah di antara snowman." -> reset daftar
---     checked lalu cek ulang dari yang terdekat.
---   * HuntShiver menandai snowman yang gemeteran -> prioritas cek.
---   * Benar: HuntStop + Scene laras_found {pieces=5} + HUD "Buka gerbang
---     penjara" (Ch2 stage 8 pieces 5).
---   * Anti-cheat Toast "Coba lagi N detik" -> diam sampai cooldown habis lalu
---     ulangi HuntCheck pada snowman yang sama.
 local function runSnowmanHuntQuest()
 	local h0 = getHud()
 	if Q.scenes["laras_found"] or Q.snowmanDone or h0.title:find("Buka gerbang") or h0.title:find("5/5")
@@ -3916,7 +3763,6 @@ local function runSnowmanHuntQuest()
 						A.pendingRetry = part
 					end
 				elseif A.success or A.huntStopped or huntDoneByHud() then
-					-- selesai
 				elseif not part.Parent or not part:FindFirstChild("Chapter2Prompt") then
 					addLog("skip: part/prompt hilang " .. tostring(part))
 				elseif (why:find("shiver")) and A.pindahCount ~= pindahAtSelect then
@@ -3948,21 +3794,6 @@ local function runSnowmanHuntQuest()
 	return done
 end
 
--- ============================================================================
--- CHAPTER 2 - Step 7: Finale (stage 8: lock InsertKey -> laras/5/5 -> portal -> Ending)
--- ============================================================================
--- Fakta dari decomp Chapter2Client:
---   * Stage 8: KeyLock.Lock punya ProximityPrompt "Chapter2Prompt" (hold 0.3,
---     maxdist 12) -> FireServer("ChristmasQuest","InsertKey").
---     Prompt portal ada di Portal.Surface -> FireServer("ChristmasQuest","Portal").
---   * Event server "Ending" memutar cutscene ending + kartu ch2_end (5 dtk).
---   * Event "Enter"/"Leave"/"Scene" (laras_found, ch2_end) menandai transisi.
--- Alur live (diverifikasi saat stage 8 tercapai):
---   * Setelah crystal_done -> auto travel ke area lock; HUD "Kunci penjara 4/5".
---   * Fire prompt lock -> (dialog/Scene laras_found/cutscene) -> HUD 5/5.
---   * Fire prompt portal -> Ending -> kartu selesai.
--- Anti-cheat: Toast cooldown -> diam di tempat, tunggu habis, fire ulang prompt
--- yang sama DI TEMPAT (tanpa teleport ulang).
 local function findChapter2PromptKind(kind)
 	local ch2 = getChapter2Folder()
 	if not ch2 then
@@ -4029,12 +3860,9 @@ local function runChapter2Finale()
 		if Q.scenes["ch2_end"] or Q.ending ~= nil then
 			return true
 		end
-		-- FIX: laras_found / HUD 5/5 sudah muncul dari snowman hunt (step 6b), jadi
-		-- bukan tanda gembok sudah dibuka. Selama prompt gembok masih aktif: belum.
 		if findChapter2PromptKind("lock") then
 			return false
 		end
-		-- prompt gembok hilang: selesai kalau sudah kita fire, atau portal sudah aktif (resume)
 		return F.lockTries > 0 or findChapter2PromptKind("portal") ~= nil
 	end
 
@@ -4067,7 +3895,6 @@ local function runChapter2Finale()
 		end
 
 		if cooldownLeft() > 0 then
-			-- diam di tempat, jangan aksi apa pun sampai cooldown habis
 			task.wait(math.min(0.25, cooldownLeft()))
 		elseif isDialogOpen() then
 			local gui = PlayerGui:FindFirstChild("NpcDialog")
@@ -4154,29 +3981,6 @@ local function runChapter2Finale()
 	return ok
 end
 
--- ============================================================================
--- CHAPTER 3 - Boss Ondel-Ondel + post-win balikin hadiah ke Santa
--- ============================================================================
--- Fakta live (diverifikasi saat quest Chapter 3 tamat):
---   * Masuk fight: klien resmi memanggil BossFight.Remotes.Lobby:FireServer("Ready") di
---     playBossOpening/playRescue (setelah masuk lobby). Script teleport ke lingkaran lobby
---     BossLobby.Zone (-16705,1345.2,-9922), beri kesempatan trigger natural ~2s, lalu
---     fire Lobby Ready berkala sambil poll InBossFight=true (75s attempt pertama / 45s berikutnya).
---     Server set XmasOtherWorld=true, pindah ke arena, InBossFight=true.
---   * Remote BossFight.Remotes.Event: Attack(kind,data), Stagger(untilT),
---     Phase(phase,time), Cancel(), Result(win), Rescued(), Parried, PlayerHit,
---     HelperHit, BossHit, Retry. State attr di BossFight.State.
---   * Serangan: slam (radius 15), boulder (radius 9), sweep (lari keluar radius ~80),
---     storm (sembunyi di balik pilar, cover 7), doom (pilar kosong -> downed -> Rescued).
---   * Parry: BossFight.Remotes.Parry:FireServer() ~0.24s sebelum impact (cooldown 0.9s)
---     -> reflect + stagger 8s. Stagger: ChargeStart + ThrowRequest(power 1.0) ke kepala boss
---     setelah jeda 0.62s (nilai driver live yang menang; CHARGE_TIME klien 1.1s).
---   * Menang: Result(true) -> +-4.5s BossDefeated=true, BossQuest=done, InBossFight=nil,
---     HUD title "Balikin hadiahnya ke Santa", waypoint Santa, XmasOtherWorld=true.
---   * Post-win: reset character (XmasOtherWorld jadi nil, respawn di kota), Santa muncul di
---     Workspace.Event.Christmas.XMAS_SANTA; fire DialogPrompt -> 3x Return -> Scene ch3_gift
---     + Hud step=105 + Ch2 stage=10 -> cutscene hadiah (bisa di-skip "Lewati") -> "Chapter 3 selesai".
--- ============================================================================
 local BOSS_CENTER = Vector3.new(-16872.1, 0, -10064.7)
 local BOSS_LOBBY_POS = Vector3.new(-16705, 1345.2, -9922)
 local BOSS_ALT_HIGH = 1392
@@ -4220,7 +4024,6 @@ local function ch3ClampBox(x, z)
 	return math.clamp(x, -16935, -16809), math.clamp(z, -10128, -10001)
 end
 
--- Cari titik lantai di luar radius serangan (kotak arena, maks radius 66 dari center).
 local function ch3BestCandidate(centerPos, minDist, cur)
 	local best, bestScore = nil, math.huge
 	for ri = 1, 6 do
@@ -4289,7 +4092,6 @@ local function ch3BossHeadPos(bf)
 	return nil
 end
 
--- True kalau boss sudah dikalahkan (atau HUD sudah minta balikin hadiah ke Santa).
 local function ch3BossDefeated()
 	if LocalPlayer:GetAttribute("BossDefeated") == true then
 		return true
@@ -4304,7 +4106,6 @@ local function ch3BossDefeated()
 	return false
 end
 
--- True kalau seluruh quest Chapter 3 sudah tamat (sampai Santa + hadiah).
 local function chapter3Completed()
 	if Q.ch3Gift or Q.scenes["ch3_gift"] then
 		return true
@@ -4313,7 +4114,6 @@ local function chapter3Completed()
 	if step and step >= 105 then
 		return true
 	end
-	-- FIX: setelah menang, HUD kosong sesaat bukan berarti tamat (Santa belum)
 	if not Q.santaPending and LocalPlayer:GetAttribute("BossDefeated") == true and LocalPlayer:GetAttribute("BossQuest") == "done" then
 		local h = getHud()
 		if LocalPlayer:GetAttribute("InBossFight") ~= true and h.title == "" and (not h.wpVisible or h.wp == "") then
@@ -4357,11 +4157,6 @@ local function ch3TeleportRaw(pos)
 	return true
 end
 
--- Teleport ke lobby circle lalu tunggu server mulai fight (InBossFight=true).
--- lobbyRemote = BossFight.Remotes.Lobby (opsional). Klien resmi memanggil
--- Lobby:FireServer("Ready") di playBossOpening/playRescue buat minta server mulai/restart
--- fight; kalau trigger natural belum jalan dalam ~2s, script fire Ready berkala (tiap 2s)
--- sambil tetap di lobby. Tanpa remote: tetap poll seperti biasa.
 local function ch3EnterBossFight(waitSeconds, lobbyRemote)
 	local deadline = os.clock() + (waitSeconds or 75)
 	local startedAt = os.clock()
@@ -4380,7 +4175,6 @@ local function ch3EnterBossFight(waitSeconds, lobbyRemote)
 		if cooldownLeft() > 0 then
 			task.wait(math.min(0.3, cooldownLeft()))
 		end
-		-- Skip cutscene yang masih jalan (ending Ch2 / ch3_open / ch3_rescue) supaya tidak menghalangi.
 		clickSkipIfVisible()
 		local lobby = ch3LobbyPos()
 		local now = os.clock()
@@ -4392,7 +4186,6 @@ local function ch3EnterBossFight(waitSeconds, lobbyRemote)
 			lastReassert = now
 			ch3TeleportRaw(lobby)
 		elseif nearLobby and now - lastReassert >= 2.5 then
-			-- re-assert berkala: jaga tetap di tengah lobby (jaga-jaga kesenggol/knockback)
 			lastReassert = now
 			ch3TeleportRaw(lobby)
 		end
@@ -4433,8 +4226,6 @@ local function ch3StatsLine(st)
 		st.rescued or 0, st.helperHits or 0)
 end
 
--- Satu percobaan fight penuh (sampai Result(true/false) atau timeout budget).
--- Gabungan driver live yang terbukti: hover RenderStepped, dodge/parry plan, snowball pickup/throw.
 local function ch3RunFightAttempt(bf, budget)
 	local S = {
 		active = true,
@@ -4633,7 +4424,7 @@ local function ch3RunFightAttempt(bf, budget)
 		end
 	end)
 
-	local renderConn = RunService.RenderStepped:Connect(function(dt)
+	local renderConn = RunService.RenderStepped:Connect(function()
 		if not S.active then
 			return
 		end
@@ -4646,15 +4437,8 @@ local function ch3RunFightAttempt(bf, budget)
 		if not hrp then
 			return
 		end
-		-- FIX: dodge juga digeser maksimal TWEEN_SPEED, bukan snap
-		local delta = H.pos - hrp.Position
-		if delta.Magnitude > 0.05 then
-			local step = TWEEN_SPEED * math.min(dt, 0.1)
-			if delta.Magnitude > step then
-				hrp.CFrame = CFrame.new(hrp.Position + delta.Unit * step)
-			else
-				hrp.CFrame = CFrame.new(H.pos)
-			end
+		if (hrp.Position - H.pos).Magnitude > 0.05 then
+			hrp.CFrame = CFrame.new(H.pos)
 		end
 		hrp.AssemblyLinearVelocity = Vector3.new(0, 0, 0)
 		hrp.AssemblyAngularVelocity = Vector3.new(0, 0, 0)
@@ -4667,10 +4451,9 @@ local function ch3RunFightAttempt(bf, budget)
 		local now = os.clock()
 		local srv = workspace:GetServerTimeNow()
 
-		-- 1) Parry plan (move ke posisi aman dekat impact, fire Parry 0.24s sebelum impact)
 		local plan = S.plan
 		if plan then
-			if not plan.moved and srv >= plan.impact - 0.55 then
+			if not plan.moved and srv >= plan.impact - 0.36 then
 				plan.moved = true
 				local cur = curPos()
 				local dir = Vector3.new(cur.X - plan.pos.X, 0, cur.Z - plan.pos.Z)
@@ -4703,7 +4486,6 @@ local function ch3RunFightAttempt(bf, budget)
 			return
 		end
 
-		-- 2) Deteksi ThrowRequest ditolak server (Snowballs & Tool tidak turun setelah ~0.8s)
 		local track = S.throwTrack
 		if track then
 			if now - track.at >= 0.8 then
@@ -4718,11 +4500,9 @@ local function ch3RunFightAttempt(bf, budget)
 			end
 		end
 
-		-- Atribut Snowballs bisa basi tanpa Tool Snowball -> cek jumlah Tool.
 		local snow = LocalPlayer:GetAttribute("Snowballs") or 0
 		local tools = snowballToolCount()
 
-		-- 3) Release charge saat stagger
 		if S.charging then
 			if now - S.chargeAt >= S.chargeWait then
 				S.charging = false
@@ -4748,13 +4528,11 @@ local function ch3RunFightAttempt(bf, budget)
 			return
 		end
 
-		-- 4) Sedang ada serangan: jangan pickup
 		if now < S.busyUntil then
 			S.pending = nil
 			return
 		end
 
-		-- 5) Stagger window: ChargeStart + ThrowRequest ke kepala boss
 		if srv < S.staggerUntil - 0.45 then
 			S.pending = nil
 			if tools > 0 and not S.throwDisabled and now >= S.nextChargeAt then
@@ -4771,9 +4549,6 @@ local function ch3RunFightAttempt(bf, budget)
 			return
 		end
 
-		-- 6) Normal: pickup snowball di pile terdekat (cek jumlah Tool, atribut bisa basi)
-		-- FIX: tunggu cek throwTrack selesai; pickup < 0.8s setelah throw bikin jumlah
-		-- snowball naik lagi dan dikira "THROW ditolak" (throwDisabled permanen).
 		if tools >= 5 or S.throwTrack then
 			S.pending = nil
 			return
@@ -4781,7 +4556,7 @@ local function ch3RunFightAttempt(bf, budget)
 		if S.pending then
 			local p = S.pending
 			setHoverPos(Vector3.new(p.x, 0, p.z), BOSS_ALT_SNOW)
-			if now >= p.readyAt and now >= S.nextPickupAt and (curPos() - hover.pos).Magnitude < 2 then
+			if now >= p.readyAt and now >= S.nextPickupAt then
 				local surface = Vector3.new(p.x, BOSS_PICKUP_Y, p.z)
 				local ok, err = pcall(function()
 					PickupRequest:FireServer(surface)
@@ -4803,13 +4578,11 @@ local function ch3RunFightAttempt(bf, budget)
 		end
 	end)
 
-	-- Loop utama attempt
 	local deadline = S.fightStartAt + (budget or BOSS_FIGHT_BUDGET)
 	local lastStatus = S.fightStartAt
 	local sawInFightAt = nil
 	while S.active and os.clock() < deadline and not Q.stopAll do
 		local now = os.clock()
-		-- Skip cutscene yang muncul saat fight (intro / rescue / outro) supaya tidak menghalangi.
 		clickSkipIfVisible()
 		if LocalPlayer:GetAttribute("InBossFight") == true then
 			sawInFightAt = sawInFightAt or now
@@ -4929,7 +4702,6 @@ local function runBossFightQuest()
 	return false, "failed"
 end
 
--- Reset character (mati -> respawn) buat keluar dari otherworld. True kalau XmasOtherWorld jadi nil.
 local function ch3ResetCharacter()
 	for try = 1, 3 do
 		local lp = LocalPlayer
@@ -4975,8 +4747,6 @@ local function ch3ResetCharacter()
 	return LocalPlayer:GetAttribute("XmasOtherWorld") ~= true
 end
 
--- Teleport ke Santa di kota lalu selesaikan dialog (3x Return) sampai Scene ch3_gift masuk.
--- FIX: posisi Santa diambil dari waypoint game; koordinat hardcode cuma cadangan.
 local function ch3SantaPos()
 	if Q.currentWpName == "Santa" and typeof(Q.currentWpTarget) == "Vector3" then
 		return Q.currentWpTarget
@@ -4991,12 +4761,11 @@ local function ch3TalkToSanta()
 		end
 		local npc, prompt = waitForChristmasNpc("XMAS_SANTA", 5)
 		if not npc or not prompt then
-			-- Mungkin belum ter-stream; dekati lokasi Santa di kota.
 			log("Ch3 Santa: NPC belum terlihat, teleport ke lokasi Santa")
 			local santaPos = ch3SantaPos()
 			log(string.format("Ch3 Santa: menuju %.0f,%.0f,%.0f (jarak %.0f)", santaPos.X, santaPos.Y, santaPos.Z,
 				(getRoot().Position - santaPos).Magnitude))
-			teleportTo(santaPos + Vector3.new(0, 3, 4))
+			teleportTo(santaPos + Vector3.new(0, 3, 4), true)
 			npc, prompt = waitForChristmasNpc("XMAS_SANTA", 15)
 		end
 		if npc and prompt then
@@ -5004,9 +4773,9 @@ local function ch3TalkToSanta()
 				return npc:GetPivot().Position
 			end)
 			if okp and typeof(sp) == "Vector3" then
-				teleportTo(sp + Vector3.new(0, 3, 4))
+				teleportTo(sp + Vector3.new(0, 3, 4), true)
 			else
-				teleportTo(npc)
+				teleportTo(npc, true)
 			end
 			if cooldownLeft() > 0 then
 				waitCooldown()
@@ -5048,12 +4817,10 @@ local function ch3TalkToSanta()
 	return Q.ch3Gift or Q.scenes["ch3_gift"] or chapter3Completed()
 end
 
--- Post-win: reset character (kalau masih di otherworld) -> teleport ke Santa -> dialog -> cutscene hadiah.
 local function runReturnToSanta()
 	Q.ch3 = Q.ch3 or {}
 	Q.ch3.phase = "santa"
 	Q.santaPending = true
-	-- Kalau cutscene (outro menang / hadiah) masih jalan saat script masuk, skip dulu.
 	if findSkipButton() then
 		log("Ch3 Santa: cutscene aktif -> skip dulu")
 		skipCutscene(4)
@@ -5070,7 +4837,6 @@ local function runReturnToSanta()
 			ok = ch3ResetCharacter()
 		end
 		if not ok then
-			-- FIX: jangan berhenti di sini, tetap coba jalan ke waypoint Santa
 			log("Ch3 Santa: GAGAL keluar otherworld, tetap lanjut ke Santa")
 		end
 		log("Ch3 Santa: respawn di kota ok")
@@ -5099,7 +4865,6 @@ local function runReturnToSanta()
 	return done
 end
 
--- Chapter 3 flow: boss (kalau belum kalah) -> balikin hadiah ke Santa (reset + dialog + cutscene).
 local function runChapter3Flow()
 	local h0 = getHud()
 	Q.ch3 = Q.ch3 or {}
@@ -5115,7 +4880,6 @@ local function runChapter3Flow()
 		return true
 	end
 
-	-- 1) Boss fight (kalau boss belum dikalahkan)
 	if not ch3BossDefeated() then
 		local okBoss, how = runBossFightQuest()
 		log("Chapter 3: boss selesai ok=" .. tostring(okBoss) .. " how=" .. tostring(how))
@@ -5124,7 +4888,6 @@ local function runChapter3Flow()
 		end
 	end
 
-	-- 2) Post-win: reset character (kalau masih otherworld) -> teleport ke Santa -> dialog -> cutscene
 	if chapter3Completed() then
 		log("Chapter 3: quest sudah tamat setelah boss")
 		return true
@@ -5133,19 +4896,11 @@ local function runChapter3Flow()
 	return okSanta and chapter3Completed()
 end
 
--- ============================================================================
--- CHAPTER FLOWS (Ch1 / Ch2) + deteksi chapter buat resume
--- ============================================================================
--- Semua stage membaca HUD (chapter/title/progress) + event global (Q.scenes/Q.ch2)
--- supaya aman dijalankan ulang dari tengah quest (setelah rejoin / script mati).
--- MAIN (dispatch Ch1 -> Ch2 -> Ch3 + resume) ada di bagian paling bawah file.
 local CANDI_FALLBACK = Vector3.new(-8923.091796875, 1347.8223876953125, -9174.2880859375)
 local TEH_WITNESS_FALLBACK = Vector3.new(-9680.61035, 1348.20093, -8211.05273)
 local DIENG_FALLBACK = Vector3.new(-9845, 1344, -8146)
 local CH1_SANTA_POS = Vector3.new(2573.9, 3.1, -2491.9)
 
--- True kalau sudah di wilayah Chapter 3 (termasuk saat boss / post-win), BUKAN berarti tamat.
--- Untuk cek tamat pakai chapter3Completed().
 local function inChapter3()
 	local h = getHud()
 	if h.chapter:find("Chapter 3") then
@@ -5225,13 +4980,9 @@ local function runStage(name, fn, maxTries, between)
 	return false
 end
 
--- ----------------------------------------------------------------------------
--- Chapter 1: Santa, Witness, Gatekeeper (tiga langkah dialog awal)
--- ----------------------------------------------------------------------------
 local function runSantaStep()
 	local h = getHud()
 	if h.title:find("Cari saksi") and h.wp == "" then
-		-- beri waktu HUD waypoint ter-update dulu (hindari salah tebak)
 		waitFor(function()
 			local hh = getHud()
 			return hh.wp ~= ""
@@ -5239,10 +4990,6 @@ local function runSantaStep()
 		h = getHud()
 	end
 	local wpLow = string.lower(h.wp)
-	-- Santa dijalankan hanya kalau HUD/waypoint memang masih menunjuk Santa,
-	-- atau HUD belum muncul sama sekali (fresh start). Title "Cari saksi" dengan
-	-- waypoint tersembunyi (wp="") TIDAK boleh dianggap Santa: itu witness stage
-	-- (waypoint hidden karena pemain sudah berdiri di dekat NPC witness).
 	local nearSanta = false
 	if h.title:find("Cari saksi") and h.wp == "" then
 		local root = getRoot()
@@ -5270,11 +5017,6 @@ local function runSantaStep()
 	return ok
 end
 
--- Stage "Berangkat ke Dieng" (Chapter 1 stage 1 sesudah Santa, Chapter 2 awal setelah
--- rejoin/transition): server menunggu pemain sampai di waypoint Dieng (Gapura_Dieng,
--- sekitar -9845,1344,-8146), lalu mengirim HUD tahap berikutnya. Teleport ke target
--- (sedikit di atas tanah) + tunggu HUD berubah; kalau kena anti-cheat cooldown, tunggu
--- lalu ulangi di tempat yang sama.
 local function diengPending()
 	local h = getHud()
 	local tl = string.lower(h.title)
@@ -5315,7 +5057,7 @@ local function runDiengStep()
 		end
 		local target = Q.wpTargets["Dieng"] or getWaypointTarget("Dieng", DIENG_FALLBACK)
 		log(string.format("Dieng: teleport ke %.0f,%.0f,%.0f (try %d/4)", target.X, target.Y, target.Z, attempt))
-		teleportTo(target + Vector3.new(0, 4, 0))
+		teleportTo(target + Vector3.new(0, 4, 0), true)
 		local changed = waitFor(function()
 			if cooldownLeft() > 0 then
 				return true
@@ -5347,9 +5089,6 @@ local function runDiengStep()
 	return false
 end
 
--- Cari NPC witness yang sudah ke-load di sekitar target waypoint: Model ber-Humanoid
--- dengan ProximityPrompt DialogPrompt aktif (ObjectText cocok nama waypoint atau
--- ActionText "Bicara"), dalam radius 140 studs dari target.
 local function findWitnessNear(targetPos, wpName)
 	local lp = string.lower(wpName or "")
 	local bestNpc, bestPrompt, bestDist = nil, nil, math.huge
@@ -5405,10 +5144,6 @@ local function runWitnessStep()
 		end
 		return ok
 	else
-		-- Witness dinamis (mis. "oo_baik - Pemilik Warung" = XMAS_WITNESS_WARUNG): server
-		-- memilih NPC secara acak; karena StreamingEnabled NPC baru ke-load saat pemain
-		-- dekat target waypoint. Teleport ke target, cari Model ber-Humanoid + DialogPrompt
-		-- "Bicara" di sekitarnya, lalu prompt NPC itu tanpa hardcode nama model.
 		local wpName = h.wp
 		if wpName == "" then
 			wpName = h.wpRaw or ""
@@ -5421,8 +5156,6 @@ local function runWitnessStep()
 			target = Q.currentWpTarget
 		end
 		if not target then
-			-- Waypoint hidden & nama tidak ketemu di cache: coba NPC witness yang sudah
-			-- ter-stream di sekitar posisi pemain sekarang.
 			local root = getRoot()
 			local nearNpc = findWitnessNear(root.Position, wpName)
 			if nearNpc then
@@ -5442,7 +5175,7 @@ local function runWitnessStep()
 			if cooldownLeft() > 0 then
 				waitCooldown()
 			end
-			teleportTo(target + Vector3.new(0, 4, 0))
+			teleportTo(target + Vector3.new(0, 4, 0), true)
 			local npc, prompt = findWitnessNear(target, wpName)
 			if not npc then
 				waitFor(function()
@@ -5497,8 +5230,6 @@ local function runChapter1Flow()
 	local t = h0.title
 	local tLow = string.lower(t)
 	local wpLow0 = string.lower(h0.wp)
-	-- 1) Santa (fresh start "Santa butuh bantuan" / wp Santa, atau HUD belum muncul).
-	-- "Cari saksi" BUKAN Santa: itu stage witness (Santa sudah selesai).
 	local freshStart = (h0.chapter:find("Chapter 1") or h0.chapter == "")
 		and (wpLow0:find("santa") or tLow:find("butuh bantuan") or tLow:find("santa butuh"))
 	local startAtSanta = t == "" or freshStart
@@ -5506,7 +5237,6 @@ local function runChapter1Flow()
 		if not runStage("Ch1 Santa", runSantaStep, 2, 1.5) then
 			return false
 		end
-		-- Tunggu HUD pindah dari Santa (biasanya "Berangkat ke Dieng" / wp Dieng)
 		waitFor(function()
 			local hh = getHud()
 			return diengPending() or witnessPending() or hh.title:find("Ikutin") or hh.title:find("Pecahan")
@@ -5514,7 +5244,6 @@ local function runChapter1Flow()
 		end, 6, 0.2)
 	end
 
-	-- 1b) Berangkat ke Dieng (Chapter 1 stage 1 sesudah Santa)
 	if diengPending() then
 		if not runStage("Ch1 Dieng", runDiengStep, 2, 2.5) then
 			return false
@@ -5524,7 +5253,6 @@ local function runChapter1Flow()
 		end, 10, 0.2)
 	end
 
-	-- 1c) Witness (HUD "Cari saksi", wp ajem / Raul95)
 	if witnessPending() then
 		if not runStage("Ch1 Witness", runWitnessStep, 3, 2.0) then
 			return false
@@ -5537,7 +5265,6 @@ local function runChapter1Flow()
 	end
 
 	t = getHud().title
-	-- 2) Gatekeeper (HUD "Ikutin orang tinggi itu")
 	if t:find("Ikutin") then
 		if not runStage("Ch1 Gatekeeper", runGatekeeperStep, 3, 2.0) then
 			return false
@@ -5550,7 +5277,6 @@ local function runChapter1Flow()
 	end
 
 	t = getHud().title
-	-- 3) Traffic 20/20 (HUD "Pecahan kunci 0/3", progress "Poin n/20")
 	if t:find("0/3") or (t:find("Pecahan kunci") and not (t:find("1/3") or t:find("2/3") or t:find("3/3"))) then
 		if not runStage("Ch1 Traffic", runSnowballTrafficQuest, 2, 3.0) then
 			return false
@@ -5562,7 +5288,6 @@ local function runChapter1Flow()
 	end
 
 	t = getHud().title
-	-- 4) Snowman build + affinity (HUD "Pecahan kunci 1/3", progress "Affinity n%")
 	if t:find("1/3") then
 		if not runStage("Ch1 Snowman", runSnowmanQuest, 2, 3.0) then
 			return false
@@ -5575,7 +5300,6 @@ local function runChapter1Flow()
 	end
 
 	t = getHud().title
-	-- 5) Thief chase 5x (HUD "Pecahan kunci 2/3")
 	if t:find("2/3") then
 		if not runStage("Ch1 Thief", runThiefCarQuest, 2, 3.0) then
 			return false
@@ -5587,7 +5311,6 @@ local function runChapter1Flow()
 		end, 8)
 	end
 
-	-- 6) Bawa kunci ke gerbang + dialog enter
 	t = getHud().title
 	local tl = string.lower(t)
 	local stage = Q.ch2 and tonumber(Q.ch2.stage or 0) or 0
@@ -5604,9 +5327,6 @@ local function runChapter1Flow()
 	return inChapter2Quest()
 end
 
--- ----------------------------------------------------------------------------
--- Chapter 2 flow: EnterGate -> Elder -> Lantern -> Ice -> Race -> Crystal -> Finale
--- ----------------------------------------------------------------------------
 local function runChapter2Flow()
 	local h0 = getHud()
 	log("=== CHAPTER 2 FLOW mulai (chapter=" .. h0.chapter .. ", title=" .. h0.title .. ", progress=" .. h0.progress .. ") ===")
@@ -5615,8 +5335,6 @@ local function runChapter2Flow()
 		return true
 	end
 
-	-- 0a) Chapter 2 bisa dimulai dari "Berangkat ke Dieng" (setelah rejoin / travel chapter):
-	-- ikuti waypoint Dieng dulu sampai HUD pindah ke "Gerbangnya kebuka" / tahap berikutnya.
 	if diengPending() then
 		if not runStage("Ch2 Dieng", runDiengStep, 2, 2.5) then
 			return false
@@ -5648,15 +5366,12 @@ local function runChapter2Flow()
 		return false
 	end
 
-	-- FIX: resume di depan gembok (HUD "Buka gerbang penjara"): stage sebelumnya
-	-- tidak mengenali title ini, jadi langsung ke finale.
 	if titleIn("Buka gerbang") then
 		local okResume = runStage("Ch2 Finale", runChapter2Finale, 2, 3.0)
 		waitFor(inChapter3, 10, 0.2)
 		return okResume or inChapter3()
 	end
 
-	-- 0) Masuk gerbang (kalau masih "Gerbangnya kebuka" / belum Enter)
 	local function enteredGate()
 		local hh = getHud()
 		if Q.ch2Entered or (Q.ch2 and tonumber(Q.ch2.chapter or 0) >= 2) then
@@ -5674,7 +5389,6 @@ local function runChapter2Flow()
 	end
 	log("Chapter 2: gerbang sudah dimasuki (title=" .. getHud().title .. ")")
 
-	-- 1) Elder dialog -> stage 7 "Kunci penjara 0/5"
 	if not runStage("Ch2 Elder", runElderDialog, 2, 2.0) then
 		return false
 	end
@@ -5685,7 +5399,6 @@ local function runChapter2Flow()
 	end, 10)
 	skipCutscene(2)
 
-	-- 2) Lantern 5 ronde -> 1/5 (ice)
 	if not runStage("Ch2 Lantern", runLanternQuest, 2, 2.5) then
 		return false
 	end
@@ -5693,7 +5406,6 @@ local function runChapter2Flow()
 		return titleIn("1/5", "2/5", "3/5", "4/5", "5/5") or progressIn("Retakan", "Lap", "Kristal") or inChapter3()
 	end, 12)
 
-	-- 3) Ice 8/8 -> 2/5 (race)
 	if not runStage("Ch2 Ice", runIceQuest, 2, 3.0) then
 		return false
 	end
@@ -5701,7 +5413,6 @@ local function runChapter2Flow()
 		return titleIn("2/5", "3/5", "4/5", "5/5") or progressIn("Lap", "Kristal") or inChapter3()
 	end, 12)
 
-	-- 4) Race 3 lap -> 3/5 (crystal hunt)
 	if not runStage("Ch2 Race", runRaceQuest, 2, 3.0) then
 		return false
 	end
@@ -5709,7 +5420,6 @@ local function runChapter2Flow()
 		return titleIn("3/5", "4/5", "5/5") or progressIn("Kristal") or inChapter3()
 	end, 12)
 
-	-- 5) Crystal hunt 12/12 -> 4/5 (stage 7 pieces 4)
 	if not runStage("Ch2 CrystalHunt", runCrystalHuntQuest, 2, 3.0) then
 		return false
 	end
@@ -5718,7 +5428,6 @@ local function runChapter2Flow()
 	end, 15)
 	skipCutscene(2)
 
-	-- 5b) Snowman hunt (PonT) -> pecahan 5/5 (HUD "Buka gerbang penjara", Ch2 stage 8 pieces 5)
 	if not inChapter3() then
 		if not runStage("Ch2 SnowmanHunt", runSnowmanHuntQuest, 2, 2.0) then
 			return false
@@ -5731,7 +5440,6 @@ local function runChapter2Flow()
 		skipCutscene(2)
 	end
 
-	-- 6) Finale: lock -> portal -> Ending -> kartu ch2_end
 	if inChapter3() then
 		log("Chapter 3 sudah tercapai sebelum finale")
 		return true
@@ -5746,9 +5454,6 @@ local function runChapter2Flow()
 	return okFin or inChapter3()
 end
 
--- ----------------------------------------------------------------------------
--- MAIN: dispatch resumable Chapter 1 -> Chapter 2 -> Chapter 3 (boss + Santa)
--- ----------------------------------------------------------------------------
 local function main()
 	Q.startedAt = os.clock()
 	Q.stopAll = false
@@ -5769,8 +5474,6 @@ local function main()
 		log("HUD quest belum muncul; cek attribute / mulai dari dialog Santa")
 	end
 
-	-- Thread auto-accept ContinuePrompt ("Lanjut ke chapter berikutnya?" / resume).
-	-- Kalau Chapter 3 sudah tamat, JANGAN klik Yes lagi (hindari "Teleport ke Chapter 3" / raid ulang).
 	Q.continueAccepted = false
 	Q.continueThread = task.spawn(function()
 		while not Q.stopAll do
@@ -5786,7 +5489,6 @@ local function main()
 		end
 	end)
 
-	-- Resume / dispatch berdasarkan progress yang ada
 	if chapter3Completed() then
 		log("Quest sudah tamat (Chapter 3 selesai); tidak ada stage yang dijalankan")
 		Q.done = true
@@ -5823,7 +5525,6 @@ local function main()
 		Q.done = chapter3Completed()
 	end
 
-	-- Beri kesempatan ContinuePrompt chapter berikutnya muncul dan diklik otomatis
 	if not Q.done then
 		waitFor(function()
 			return Q.continueAccepted == true
