@@ -1,0 +1,845 @@
+if not game:IsLoaded() then game.Loaded:Wait() end
+local env = getgenv and getgenv() or _G
+if env.ScriptStop then pcall(env.ScriptStop) end
+
+local ref = cloneref or function(o) return o end
+local function service(name) return ref(game:GetService(name)) end
+local Players = service("Players")
+local RS = service("ReplicatedStorage")
+local UIS = service("UserInputService")
+local VIM = service("VirtualInputManager")
+local GuiService = service("GuiService")
+local RunService = service("RunService")
+local Lighting = service("Lighting")
+local HttpService = service("HttpService")
+local TeleportService = service("TeleportService")
+local VirtualUser = service("VirtualUser")
+local CollectionService = service("CollectionService")
+local Stats = service("Stats")
+local player = Players.LocalPlayer
+
+local running = true
+local connections = {}
+local settings = {
+	autoCast = false,
+	autoShake = false,
+	autoReel = false,
+	castMode = "Legit",
+	shakeMode = "Enter",
+	castPower = 100,
+	walkSpeed = nil,
+	jumpPower = nil,
+	noclip = false,
+	sellHand = false,
+	removeGauges = false,
+	forceDay = false,
+	antiAfk = false,
+}
+
+local function connect(signal, fn)
+	local c = signal:Connect(fn)
+	table.insert(connections, c)
+	return c
+end
+
+local Rayfield
+
+local function notify(title, text)
+	if Rayfield then
+		pcall(function()
+			Rayfield:Notify({ Title = title, Content = text, Duration = 4 })
+		end)
+	end
+end
+
+local function character()
+	return player.Character
+end
+
+local function root()
+	local char = character()
+	return char and char:FindFirstChild("HumanoidRootPart")
+end
+
+local function humanoid()
+	local char = character()
+	return char and char:FindFirstChildOfClass("Humanoid")
+end
+
+local function events(name)
+	local folder = RS:FindFirstChild("events")
+	return folder and folder:FindFirstChild(name)
+end
+
+local function net(name)
+	local packages = RS:FindFirstChild("packages")
+	local n = packages and packages:FindFirstChild("Net")
+	return n and n:FindFirstChild(name)
+end
+
+local function toolEvent(tool, name)
+	local folder = tool and tool:FindFirstChild("events")
+	return folder and folder:FindFirstChild(name)
+end
+
+local function isRod(t)
+	return t:IsA("Tool") and (t:FindFirstChild("values") ~= nil or toolEvent(t, "cast") ~= nil or t.Name:find("Rod$") ~= nil)
+end
+
+local function currentRod()
+	local char = character()
+	if not char then return nil end
+	for _, t in ipairs(char:GetChildren()) do
+		if isRod(t) then return t end
+	end
+	return nil
+end
+
+local function rodState()
+	local rod = currentRod()
+	local v = rod and rod:FindFirstChild("values")
+	local s = v and v:FindFirstChild("state")
+	return s and s.Value or nil
+end
+
+local function equipRod()
+	local h = humanoid()
+	local backpack = player:FindFirstChild("Backpack")
+	if not h or not backpack then return end
+	for _, t in ipairs(backpack:GetChildren()) do
+		if isRod(t) then
+			h:EquipTool(t)
+			return
+		end
+	end
+end
+
+local function ensureRod()
+	if currentRod() then return true end
+	equipRod()
+	local started = os.clock()
+	while running and not currentRod() and os.clock() - started < 2 do
+		task.wait(0.1)
+	end
+	return currentRod() ~= nil
+end
+
+local holder = nil
+local holdTouch = false
+local holdPoint = Vector2.new()
+
+local function sendHold(down)
+	if holdTouch then
+		VIM:SendTouchEvent(1, down and 0 or 2, holdPoint.X, holdPoint.Y)
+	else
+		VIM:SendMouseButtonEvent(holdPoint.X, holdPoint.Y, 0, down, game, 0)
+	end
+end
+
+local function press(owner)
+	if holder then return end
+	local size = workspace.CurrentCamera.ViewportSize
+	holdPoint = Vector2.new(size.X * 0.7, size.Y * 0.4)
+	holdTouch = UIS.TouchEnabled and not UIS.MouseEnabled
+	holder = owner
+	sendHold(true)
+end
+
+local function release(owner)
+	if holder ~= owner then return end
+	holder = nil
+	sendHold(false)
+end
+
+local function playerGuiChild(name)
+	local playerGui = player:FindFirstChild("PlayerGui")
+	local gui = playerGui and playerGui:FindFirstChild(name)
+	if not gui or (gui:IsA("ScreenGui") and not gui.Enabled) then return nil end
+	return gui
+end
+
+local function shakeButton()
+	local gui = playerGuiChild("shakeui")
+	local safezone = gui and gui:FindFirstChild("safezone")
+	local button = safezone and safezone:FindFirstChild("button")
+	if not button or not button:IsA("GuiObject") or not button.Visible then return nil end
+	return button, gui
+end
+
+local function powerBar()
+	local hrp = root()
+	local power = hrp and hrp:FindFirstChild("power")
+	local frame = power and power:FindFirstChild("powerbar")
+	return frame and frame:FindFirstChild("bar")
+end
+
+local function canCast(rod)
+	if not rod or rod:FindFirstChild("bobber") then return false end
+	if playerGuiChild("reel") or shakeButton() then return false end
+	local state = rodState()
+	return state == nil or state == 3 or state == 9
+end
+
+local lastCast = 0
+task.spawn(function()
+	while running do
+		local ok, err = pcall(function()
+			if not settings.autoCast then return end
+			if not currentRod() then
+				equipRod()
+				return
+			end
+			local rod = currentRod()
+			local gap = settings.castMode == "Fast" and 0.3 or 2
+			if not canCast(rod) or os.clock() - lastCast < gap then return end
+			lastCast = os.clock()
+			if settings.castMode == "Legit" then
+				press("cast")
+				local started = os.clock()
+				while running and settings.autoCast and os.clock() - started < 4 do
+					local bar = powerBar()
+					if bar and math.min(bar.Size.X.Scale, bar.Size.Y.Scale) >= settings.castPower / 100 - 0.01 then break end
+					task.wait()
+				end
+				release("cast")
+				lastCast = os.clock()
+				return
+			end
+			local old = toolEvent(rod, "cast")
+			if old then
+				old:FireServer(settings.castPower, 1)
+			else
+				local cast = net("RF/FishingRod/Cast")
+				if cast then cast:InvokeServer(settings.castPower, true) end
+			end
+		end)
+		if not ok then
+			release("cast")
+			warn("cast: " .. tostring(err))
+		end
+		task.wait(0.1)
+	end
+	pcall(release, "cast")
+end)
+
+local function shakeEnter(button)
+	GuiService.SelectedObject = button
+	if GuiService.SelectedObject == button then
+		VIM:SendKeyEvent(true, Enum.KeyCode.Return, false, game)
+		VIM:SendKeyEvent(false, Enum.KeyCode.Return, false, game)
+	end
+	task.wait()
+	GuiService.SelectedObject = nil
+end
+
+local function shakeClick(button, gui)
+	local position = button.AbsolutePosition + button.AbsoluteSize / 2
+	if not gui.IgnoreGuiInset then
+		position = position + GuiService:GetGuiInset()
+	end
+	VIM:SendMouseButtonEvent(position.X, position.Y, 0, true, game, 0)
+	VIM:SendMouseButtonEvent(position.X, position.Y, 0, false, game, 0)
+end
+
+task.spawn(function()
+	local shakingSince = nil
+	while running do
+		local pause = 0.05
+		local ok, err = pcall(function()
+			if not settings.autoShake then return end
+			if settings.shakeMode == "Remote" then
+				if rodState() ~= 6 then
+					shakingSince = nil
+					return
+				end
+				shakingSince = shakingSince or os.clock()
+				local remote = net("RE/LureShake/Shake")
+				if remote and os.clock() - shakingSince > 1 then
+					remote:FireServer()
+					pause = 0.25
+				end
+				return
+			end
+			local button, gui = shakeButton()
+			if not button then return end
+			if settings.shakeMode == "Enter" then
+				shakeEnter(button)
+			else
+				shakeClick(button, gui)
+			end
+			pause = 0.15
+		end)
+		if not ok then warn("shake: " .. tostring(err)) end
+		task.wait(pause)
+	end
+end)
+
+-- Auto reel (self-contained, driven by the Auto reel toggle)
+do
+	if not game:IsLoaded() then game.Loaded:Wait() end
+	local env = getgenv and getgenv() or _G
+	if env.ReelStop then pcall(env.ReelStop) end
+
+	local ref = cloneref or function(o) return o end
+	local function service(name) return ref(game:GetService(name)) end
+	local Players = service("Players")
+	local RS = service("ReplicatedStorage")
+	local player = Players.LocalPlayer
+
+	local running = true
+
+	local function character()
+		return player.Character
+	end
+
+	local function net(name)
+		local packages = RS:FindFirstChild("packages")
+		local n = packages and packages:FindFirstChild("Net")
+		return n and n:FindFirstChild(name)
+	end
+
+	local function isRod(t)
+		return t:IsA("Tool") and t:FindFirstChild("values") ~= nil
+	end
+
+	local function currentRod()
+		local char = character()
+		if not char then return nil end
+		for _, t in ipairs(char:GetChildren()) do
+			if isRod(t) then return t end
+		end
+		return nil
+	end
+
+	local function rodState()
+		local rod = currentRod()
+		local v = rod and rod:FindFirstChild("values")
+		local s = v and v:FindFirstChild("state")
+		return s and s.Value or nil
+	end
+
+	-- Reel bar teardown: removes the minigame UI and restores the HUD
+	local function closeReelBar()
+		local controllers = RS:FindFirstChild("client")
+		controllers = controllers and controllers:FindFirstChild("legacyControllers")
+		local rc = controllers and controllers:FindFirstChild("ReelController")
+		if not rc then return end
+		local ok, mod = pcall(require, rc)
+		if not ok or type(mod) ~= "table" then return end
+		local reel = mod.ActiveReel
+		if not reel then return end
+		pcall(function() reel:Destroy() end)
+		local playerGui = player:FindFirstChild("PlayerGui")
+		local hud = playerGui and playerGui:FindFirstChild("hud")
+		if hud then
+			hud.Enabled = true
+			local inset = hud:FindFirstChild("deviceinset")
+			if inset then inset.Enabled = true end
+		end
+		local backpack = playerGui and playerGui:FindFirstChild("backpack")
+		if backpack then backpack.Enabled = true end
+		local char = character()
+		if char then char:SetAttribute("ReelActive", nil) end
+		local ppc = controllers:FindFirstChild("ProximityPromptController")
+		if ppc then
+			local ok2, prompts = pcall(require, ppc)
+			if ok2 and type(prompts) == "table" and prompts.SetEnabled then
+				pcall(function() prompts:SetEnabled("reel", true) end)
+			end
+		end
+		local events = RS:FindFirstChild("events")
+		local finished = events and events:FindFirstChild("bindable_reel_finished")
+		if finished then pcall(function() finished:Fire(true) end) end
+	end
+
+	-- Auto reel: report completion while reeling, then clean up the bar
+	local lastFinish = 0
+	local reelPending = false
+	task.spawn(function()
+		while running do
+			local ok, err = pcall(function()
+				if not settings.autoReel then
+					reelPending = false
+					return
+				end
+				local s = rodState()
+				if s == 8 then
+					if os.clock() - lastFinish < 0.4 then return end
+					lastFinish = os.clock()
+					reelPending = true
+					local finish = net("RE/Reel/Finish")
+					if finish then
+						finish:FireServer({ e = 100, p = true, l = {}, d = {} })
+					end
+				elseif reelPending and s ~= nil then
+					reelPending = false
+					closeReelBar()
+				end
+			end)
+			if not ok then warn("reel: " .. tostring(err)) end
+			task.wait(0.1)
+		end
+	end)
+
+	env.ReelStop = function()
+		running = false
+		env.ReelStop = nil
+	end
+end
+
+local function teleport(cf)
+	local hrp = root()
+	if hrp then
+		hrp.CFrame = cf
+	else
+		notify("Teleport", "Character not ready.")
+	end
+end
+
+local function sellAll()
+	local hrp = root()
+	local remote = events("SellAll")
+	if not hrp or not remote then
+		notify("Sell all", "SellAll remote not found.")
+		return
+	end
+	local back = hrp.CFrame
+	hrp.CFrame = CFrame.new(464, 151, 232)
+	task.wait(0.5)
+	local ok = pcall(function() remote:InvokeServer() end)
+	task.wait(1)
+	teleport(back)
+	notify("Sell all", ok and "Done" or "Failed")
+end
+
+task.spawn(function()
+	while running do
+		pcall(function()
+			local char = character()
+			local tool = char and char:FindFirstChildOfClass("Tool")
+			local remote = events("Sell")
+			if settings.sellHand and remote and tool and not isRod(tool) then
+				remote:InvokeServer(tool)
+			end
+			if settings.removeGauges and char then
+				for _, name in ipairs({ "oxygen", "oxygen(peaks)", "temperature" }) do
+					local item = char:FindFirstChild(name)
+					if item then item:Destroy() end
+				end
+			end
+			local h = humanoid()
+			if h and settings.walkSpeed then h.WalkSpeed = settings.walkSpeed end
+			if h and settings.jumpPower then
+				h.UseJumpPower = true
+				h.JumpPower = settings.jumpPower
+			end
+		end)
+		task.wait(0.2)
+	end
+end)
+
+local collisionParts = {}
+connect(RunService.Stepped, function()
+	local char = character()
+	if not settings.noclip or not char then return end
+	for _, part in ipairs(char:GetDescendants()) do
+		if part:IsA("BasePart") and part.CanCollide then
+			collisionParts[part] = true
+			part.CanCollide = false
+		end
+	end
+end)
+
+local function setNoclip(on)
+	settings.noclip = on
+	if not on then
+		for part in pairs(collisionParts) do
+			if part.Parent then part.CanCollide = true end
+		end
+		collisionParts = {}
+	end
+	notify("Noclip", on and "On" or "Off")
+end
+
+local noclipKey = Enum.KeyCode.N
+connect(UIS.InputBegan, function(input, processed)
+	if not processed and input.KeyCode == noclipKey then
+		setNoclip(not settings.noclip)
+	end
+end)
+
+connect(RunService.Heartbeat, function()
+	if settings.forceDay then Lighting.TimeOfDay = "12:00:00" end
+end)
+
+connect(player.Idled, function()
+	if settings.antiAfk then
+		VirtualUser:CaptureController()
+		VirtualUser:ClickButton2(Vector2.new())
+	end
+end)
+
+local function setWaterWalk(on)
+	local zones = workspace:FindFirstChild("zones")
+	local fishing = zones and zones:FindFirstChild("fishing")
+	if not fishing then
+		notify("Walk on water", "Fishing zones not found.")
+		return
+	end
+	for _, zone in ipairs(fishing:GetChildren()) do
+		if zone:IsA("BasePart") and (zone.Name == "Ocean" or zone.Name == "Desolate Deep" or zone.Name == "The Depths") then
+			zone.CanCollide = on
+		end
+	end
+end
+
+local function setFog(removed)
+	local bloom = Lighting:FindFirstChild("bloom")
+	if not bloom then return end
+	local from = removed and Lighting or bloom
+	local to = removed and bloom or Lighting
+	local sky = from:FindFirstChild("Sky")
+	if sky then sky.Parent = to end
+end
+
+local statsGui = nil
+local function setStats(on)
+	if statsGui then
+		statsGui:Destroy()
+		statsGui = nil
+	end
+	if not on then return end
+	local gui = Instance.new("ScreenGui")
+	gui.Name = "ProjectsionStats"
+	gui.ResetOnSpawn = false
+	gui.Parent = player:WaitForChild("PlayerGui")
+	local label = Instance.new("TextLabel")
+	label.Size = UDim2.new(0, 130, 0, 28)
+	label.Position = UDim2.new(0, 10, 1, -40)
+	label.BackgroundColor3 = Color3.new(0, 0, 0)
+	label.BackgroundTransparency = 0.5
+	label.TextColor3 = Color3.new(1, 1, 1)
+	label.TextScaled = true
+	label.Parent = gui
+	statsGui = gui
+	task.spawn(function()
+		local frames = 0
+		local counter = RunService.RenderStepped:Connect(function() frames = frames + 1 end)
+		while running and statsGui == gui do
+			task.wait(1)
+			local ok, ping = pcall(function()
+				return math.floor(Stats.Network.ServerStatsItem["Data Ping"]:GetValue())
+			end)
+			label.Text = "FPS " .. frames .. " | " .. (ok and ping or "?") .. " ms"
+			frames = 0
+		end
+		counter:Disconnect()
+	end)
+end
+
+local function serverHop()
+	local http = request or http_request or (syn and syn.request)
+	if not http then
+		notify("Server hop", "Executor has no request function.")
+		return
+	end
+	local ok, data = pcall(function()
+		local url = "https://games.roblox.com/v1/games/" .. game.PlaceId .. "/servers/Public?sortOrder=Asc&limit=100&excludeFullGames=true"
+		return HttpService:JSONDecode(http({ Url = url }).Body)
+	end)
+	local ids = {}
+	if ok and data and data.data then
+		for _, server in ipairs(data.data) do
+			if server.id ~= game.JobId and tonumber(server.playing) then
+				table.insert(ids, server.id)
+				if #ids >= 10 then break end
+			end
+		end
+	end
+	if #ids == 0 then
+		notify("Server hop", "No server found.")
+		return
+	end
+	TeleportService:TeleportToPlaceInstance(game.PlaceId, ids[math.random(#ids)], player)
+end
+
+local merlin = CFrame.new(-930.627136, 223.783569, -988.325378, 0.950611174, 7.35006767e-9, -0.310384303, -2.37664355e-9, 1, 1.64016143e-8, 0.310384303, -1.48538852e-8, 0.950611174)
+
+local function merlinBuy(name, times)
+	teleport(merlin)
+	task.wait(2)
+	local ok = pcall(function()
+		local npc = workspace.world.npcs.Merlin.Merlin
+		for _ = 1, times do
+			npc[name]:InvokeServer()
+			task.wait(0.5)
+		end
+	end)
+	notify("Merlin", ok and "Purchase sent" or "Merlin not found")
+end
+
+local function repairMaps()
+	local backpack = player:FindFirstChild("Backpack")
+	if not backpack then return end
+	for _, map in ipairs(backpack:GetChildren()) do
+		if map.Name == "Treasure Map" and map:IsA("Tool") then
+			pcall(function()
+				humanoid():EquipTool(map)
+				task.wait(0.1)
+				workspace.world.npcs["Jack Marrow"].treasure.repairmap:InvokeServer()
+				task.wait(0.5)
+			end)
+		end
+	end
+	notify("Maps", "Repair finished")
+end
+
+local function collectTreasure()
+	local ok = pcall(function()
+		for _, chest in ipairs(workspace.world.chests:GetDescendants()) do
+			if chest:IsA("BasePart") and chest:FindFirstChild("ChestSetup") then
+				teleport(chest.CFrame)
+				task.wait(0.5)
+				for _, prompt in ipairs(chest:GetDescendants()) do
+					if prompt:IsA("ProximityPrompt") then
+						prompt.HoldDuration = 0
+						fireproximityprompt(prompt)
+					end
+				end
+				task.wait(1)
+			end
+		end
+	end)
+	notify("Treasure", ok and "Finished" or "Chests not found")
+end
+
+local islands = {
+	{ "Keepers Altar", CFrame.new(1296.320068359375, -798.5519409179688, -298.93817138671875) },
+	{ "Arch", CFrame.new(998.966796875, 136.6849365234375, -1237.1434326171875) },
+	{ "Birch Cay", CFrame.new(1742.3203125, 148.25787353515625, -2502.23779296875) },
+	{ "Brine Pool", CFrame.new(-1794.10596, -135.849701, -3302.92358) },
+	{ "Desolate Deep", CFrame.new(-1510.88672, -227.695053, -2852.90674) },
+	{ "Desolate Shop", CFrame.new(-979.196411, -237.910156, -2699.87207) },
+	{ "Moderator House", CFrame.new(-30.205902099609375, -244.40594482421875, 204.0529022216797) },
+	{ "Moosewood", CFrame.new(383.10113525390625, 141.2406005859375, 243.93385314941406) },
+	{ "Mushgrove Swamp", CFrame.new(2501.48583984375, 137.7583236694336, -720.699462890625) },
+	{ "Roslit Bay", CFrame.new(-1476.511474609375, 140.16842651367188, 671.685302734375) },
+	{ "Snowcap", CFrame.new(2648.67578125, 149.06605529785156, 2521.29736328125) },
+	{ "Harvesters Spike", CFrame.new(-1254.800537109375, 143.88555908203125, 1554.2021484375) },
+	{ "Statue of Sovereignty", CFrame.new(72.8836669921875, 148.6964874267578, -1028.4193115234375) },
+	{ "Sunstone", CFrame.new(-933.259705, 138.143951, -1119.52063) },
+	{ "Terrapin", CFrame.new(-143.875244140625, 151.1676025390625, 1909.6070556640625) },
+	{ "Vertigo", CFrame.new(-112.007278, -482.901093, 1040.32788) },
+	{ "Roslit Volcano", CFrame.new(-1888.52319, 173.847565, 329.238281) },
+	{ "Brine", CFrame.new(-1797, -133, -3442) },
+	{ "Ancient Isle", CFrame.new(6058, 205, 281) },
+	{ "Rod Crafting", CFrame.new(-3160, -737, 1701) },
+	{ "The Depths", CFrame.new(568, -694, 1231) },
+	{ "Forsaken Shores", CFrame.new(-2498, 147, 1625) },
+	{ "Wilson", CFrame.new(2939, 291, 2567) },
+	{ "Merlin", CFrame.new(-932, 225, -987) },
+	{ "Spike", CFrame.new(-1255, 148, 1554) },
+	{ "Expedition Inner Fishing", CFrame.new(20028, 903, 5641) },
+	{ "North Expedition", CFrame.new(19537, 152, 5308) },
+	{ "Kraken Puzzle 1", CFrame.new(-4307, -608, 2682) },
+	{ "Kraken Puzzle 2", CFrame.new(-3794, -545, 1831) },
+	{ "Kraken Puzzle 3", CFrame.new(-4287, -668, 1114) },
+	{ "Kraken Puzzle 4", CFrame.new(-4955, -564, 1863) },
+	{ "Kraken Puzzle 5", CFrame.new(-4291, -951, 1864) },
+	{ "Kraken Door", CFrame.new(-4300, -836, 1822) },
+	{ "Atlantis", CFrame.new(-4150, -573, 1815) },
+	{ "Grand Reef", CFrame.new(-3564, 170, 534) },
+}
+
+local items = {
+	{ "GPS", CFrame.new(515, 151, 285) },
+	{ "Fish Radar", CFrame.new(365, 136, 275) },
+	{ "Diving Gear", CFrame.new(370, 136, 250) },
+	{ "Bait Crate", CFrame.new(384, 137, 334) },
+	{ "Quality Bait Crate", CFrame.new(-174, 144, 1932) },
+	{ "Crab Cage", CFrame.new(476, 151, 231) },
+	{ "Tidebreaker", CFrame.new(-1640, -214, -2851) },
+	{ "Coral Geode", CFrame.new(-1640, -214, -2851) },
+	{ "Flippers", CFrame.new(-1640, -214, -2851) },
+	{ "Glider", CFrame.new(-1640, -214, -2851) },
+	{ "Conception Conch", CFrame.new(-1632, -214, -2862) },
+}
+
+local totems = {
+	{ "Aurora Totem", CFrame.new(-1811, -137, -3282) },
+	{ "Sundial Totem", CFrame.new(-1148, 135, -1075) },
+	{ "Windset Totem", CFrame.new(2849, 178, 2702) },
+	{ "Smokescreen Totem", CFrame.new(2789, 140, -625) },
+	{ "Tempest Totem", CFrame.new(35, 133, 1943) },
+	{ "Avalanche Totem", CFrame.new(19710, 487, 6054) },
+}
+
+local fragments = {
+	{ "Ancient Fragment", CFrame.new(6071.91406, 443.94577, 682.345703) },
+	{ "Deep Sea Fragment", CFrame.new(5839.47461, 79.3256454, 384.392517) },
+	{ "Solar Fragment", CFrame.new(5802.97705, 135.301514, 404.60788) },
+	{ "Earth Fragment", CFrame.new(5968.96582, 272.507874, 848.696899) },
+}
+
+local rods = {
+	{ "Training Rod", CFrame.new(457.693848, 148.357529, 230.414307, 1, 0, 0, 0, 0.975410998, 0.220393807, 0, -0.220393807, 0.975410998) },
+	{ "Plastic Rod", CFrame.new(454.425385, 148.169739, 229.172424, 0.951755166, 0.0709736273, -0.298537821, -3.42726707e-7, 0.972884834, 0.231290117, 0.306858391, -0.220131472, 0.925948203) },
+	{ "Lucky Rod", CFrame.new(446.085999, 148.253006, 222.160004, 0.974526405, -0.22305499, 0.0233404674, 0.196993902, 0.901088715, 0.386306256, -0.107199371, -0.371867687, 0.922075212) },
+	{ "Kings Rod", CFrame.new(1375.57642, -810.201721, -303.509247, -0.7490201, 0.662445903, -0.0116144121, -0.0837960541, -0.0773290396, 0.993478119, 0.657227278, 0.745108068, 0.113431036) },
+	{ "Flimsy Rod", CFrame.new(471.107697, 148.36171, 229.642441, 0.841614008, 0.0774728209, -0.534493923, 0.00678436086, 0.988063335, 0.153898612, 0.540036798, -0.13314943, 0.831042409) },
+	{ "Nocturnal Rod", CFrame.new(-141.874237, -515.313538, 1139.04529, 0.161644459, -0.98684907, 0.0000187754631, 0.0000187754631, 0.0000221133232, 1, -0.98684907, -0.161644459, 0.0000221133232) },
+	{ "Fast Rod", CFrame.new(447.183563, 148.225739, 220.187454, 0.981104493, 0.0000126492232, 0.193478703, -0.0522461236, 0.962867677, 0.264870107, -0.186291039, -0.269973755, 0.944674432) },
+	{ "Carbon Rod", CFrame.new(454.083618, 150.590073, 225.328827, 0.985374212, -0.170404434, 1.41561031e-7, 1.41561031e-7, 1.7285347e-6, 1, -0.170404434, -0.985374212, 1.7285347e-6) },
+	{ "Long Rod", CFrame.new(485.695038, 171.656326, 145.746109, -0.630167365, -0.776459217, -5.33461571e-6, 5.33461571e-6, -0.0000112056732, 1, -0.776459217, 0.630167365, 0.0000112056732) },
+	{ "Mythical Rod", CFrame.new(389.716705, 132.588821, 314.042847, 0, 1, 0, 0, 0, -1, -1, 0, 0) },
+	{ "Midas Rod", CFrame.new(401.981659, 133.258316, 326.325745, 0.16456604, 0.986365497, 0.00103566051, 0.00017541647, 0.00102066994, -0.999999464, -0.986366034, 0.1645661, -5.00679016e-6) },
+	{ "Trident Rod", CFrame.new(-1484.34192, -222.325562, -2194.77002, -0.466092706, -0.536795318, 0.703284025, -0.319611132, 0.843386114, 0.43191275, -0.824988723, -0.0234660208, -0.56466186) },
+	{ "Rod Of The Depths", CFrame.new(1704, -903, 1439) },
+	{ "Phoenix Rod", CFrame.new(5968.96582, 272.507874, 848.696899) },
+}
+
+Rayfield = loadstring(game:HttpGet("https://sirius.menu/rayfield"))()
+local Window = Rayfield:CreateWindow({
+	Name = "Projectsion - Fisch",
+	LoadingTitle = "Fisch Auto",
+	LoadingSubtitle = "by Projectsion",
+	ConfigurationSaving = { Enabled = false },
+})
+
+local function tab(title, icon)
+	return Window:CreateTab(title, icon)
+end
+
+local function toggle(page, title, fn)
+	return page:CreateToggle({ Name = title, CurrentValue = false, Callback = fn })
+end
+
+local function dropdown(page, title, values, default, fn)
+	page:CreateDropdown({ Name = title, Options = values, CurrentOption = default and { default } or {}, MultipleOptions = false,
+		Callback = function(option)
+			local value = type(option) == "table" and option[1] or option
+			if value then fn(value) end
+		end })
+end
+
+local function button(page, title, fn)
+	page:CreateButton({ Name = title, Callback = fn })
+end
+
+local function slider(page, title, min, max, default, fn)
+	page:CreateSlider({ Name = title, Range = { min, max }, Increment = 1, CurrentValue = default, Callback = fn })
+end
+
+local function placeList(page, title, list)
+	local names, lookup = {}, {}
+	for _, entry in ipairs(list) do
+		table.insert(names, entry[1])
+		lookup[entry[1]] = entry[2]
+	end
+	dropdown(page, title, names, nil, function(name)
+		if lookup[name] then teleport(lookup[name]) end
+	end)
+end
+
+local function farm(page, title, key)
+	local switch
+	switch = toggle(page, title, function(on)
+		if not on then
+			settings[key] = false
+		elseif ensureRod() then
+			settings[key] = true
+			notify(title, "Started")
+		else
+			settings[key] = false
+			notify("No rod", "Put a rod in your inventory first. " .. title .. " is off.")
+			switch:Set(false)
+		end
+	end)
+end
+
+local fishing = tab("Fishing", "fish")
+farm(fishing, "Auto cast", "autoCast")
+dropdown(fishing, "Cast mode", { "Legit", "Remote", "Fast" }, "Legit", function(v) settings.castMode = v end)
+slider(fishing, "Cast power", 10, 100, 100, function(v) settings.castPower = v end)
+farm(fishing, "Auto shake", "autoShake")
+dropdown(fishing, "Shake mode", { "Enter", "Click", "Remote" }, "Enter", function(v) settings.shakeMode = v end)
+farm(fishing, "Auto reel", "autoReel")
+button(fishing, "Sell all", sellAll)
+toggle(fishing, "Sell item in hand", function(on) settings.sellHand = on end)
+
+local me = tab("Player", "user")
+slider(me, "Walk speed", 16, 200, 16, function(v) settings.walkSpeed = v end)
+slider(me, "Jump power", 50, 300, 50, function(v) settings.jumpPower = v end)
+toggle(me, "Noclip", setNoclip)
+me:CreateInput({ Name = "Noclip key", PlaceholderText = "N", RemoveTextAfterFocusLost = false, Callback = function(text)
+	local ok, key = pcall(function() return Enum.KeyCode[string.upper(text)] end)
+	if ok and key then noclipKey = key end
+end })
+toggle(me, "Freeze", function(on)
+	local hrp = root()
+	if hrp then hrp.Anchored = on end
+end)
+toggle(me, "Walk on water", setWaterWalk)
+toggle(me, "Remove oxygen and temperature", function(on) settings.removeGauges = on end)
+toggle(me, "Anti AFK", function(on)
+	settings.antiAfk = on
+	local afk = events("afk")
+	if on and afk then afk:Destroy() end
+end)
+button(me, "Force reset", function()
+	local drown = events("drown")
+	if drown then drown:FireServer(0) end
+end)
+button(me, "Hop to a small server", serverHop)
+
+local visuals = tab("Visuals", "eye")
+toggle(visuals, "FPS and ping", setStats)
+toggle(visuals, "Fish radar", function(on)
+	for _, gui in ipairs(CollectionService:GetTagged("radarTag")) do
+		if gui:IsA("BillboardGui") or gui:IsA("SurfaceGui") then gui.Enabled = on end
+	end
+end)
+toggle(visuals, "Remove fog", setFog)
+toggle(visuals, "Always day", function(on) settings.forceDay = on end)
+
+local places = tab("Teleports", "map-pin")
+placeList(places, "Islands", islands)
+placeList(places, "Items", items)
+placeList(places, "Totems", totems)
+placeList(places, "Fragments", fragments)
+placeList(places, "Rods", rods)
+button(places, "Jack Marrow", function()
+	teleport(CFrame.new(-2825.10229, 214.454575, 1517.53162, -0.411731094, -6.56982877e-8, 0.911305368, -7.25599421e-8, 1, 3.93096613e-8, -0.911305368, -4.99392563e-8, -0.411731094))
+end)
+
+local shop = tab("Shop", "shopping-cart")
+local luck = { ["10 min - 5k"] = 1, ["20 min - 10k"] = 2, ["30 min - 15k"] = 3, ["1 hour - 30k"] = 6, ["2 hours - 60k"] = 12, ["3 hours - 90k"] = 18 }
+dropdown(shop, "Buy luck", { "10 min - 5k", "20 min - 10k", "30 min - 15k", "1 hour - 30k", "2 hours - 60k", "3 hours - 90k" }, nil, function(v)
+	if luck[v] then merlinBuy("luck", luck[v]) end
+end)
+local relics = 1
+slider(shop, "Relics (11k each)", 1, 30, 1, function(v) relics = math.floor(v) end)
+button(shop, "Buy relics", function() merlinBuy("power", relics) end)
+button(shop, "Repair treasure maps", repairMaps)
+button(shop, "Collect treasure", collectTreasure)
+
+local about = tab("Credits", "info")
+about:CreateParagraph({ Title = "Projectsion", Content = "Features adapted from EternalHub by Vixx77" })
+
+env.ScriptStop = function()
+	running = false
+	pcall(env.ReelStop)
+	for _, c in ipairs(connections) do pcall(function() c:Disconnect() end) end
+	connections = {}
+	pcall(release, holder)
+	pcall(setNoclip, false)
+	pcall(setStats, false)
+	pcall(setFog, false)
+	pcall(function() root().Anchored = false end)
+	pcall(function() Rayfield:Destroy() end)
+	env.ScriptStop = nil
+end
+
+button(about, "Unload", function() env.ScriptStop() end)
+
+notify("Projectsion", "Loaded. Teleports and auto reel can get you banned.")
