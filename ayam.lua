@@ -496,6 +496,50 @@ local function findAmbilPrompt(pos, radius)
 	return best, bestPos
 end
 
+Q.shownConn = game:GetService("ProximityPromptService").PromptShown:Connect(trackPrompt)
+
+local function notify(text)
+	log(text)
+	pcall(function()
+		game:GetService("StarterGui"):SetCore("SendNotification", { Title = "Quest", Text = text, Duration = 6 })
+	end)
+end
+
+local function promptPosition(prompt)
+	local holder = prompt.Parent
+	if not holder then
+		worldPrompts[prompt] = nil
+		return nil
+	end
+	if holder:IsA("Attachment") then
+		return holder.WorldPosition
+	elseif holder:IsA("BasePart") then
+		return holder.Position
+	elseif holder:IsA("Model") then
+		return holder:GetPivot().Position
+	end
+	return nil
+end
+
+local function findCrystalPrompt(pos)
+	local best, bestScore, bestAt = nil, math.huge, nil
+	local vehicles = workspace:FindFirstChild("Vehicles")
+	for prompt in pairs(worldPrompts) do
+		local at = promptPosition(prompt)
+		if at and prompt.Enabled and not (vehicles and prompt:IsDescendantOf(vehicles)) then
+			local text = (prompt.ActionText .. " " .. prompt.ObjectText):lower()
+			local dist = (at - pos).Magnitude
+			if dist <= math.clamp(prompt.MaxActivationDistance, 6, 14) and not text:find("bicara", 1, true) then
+				local score = text:find("ambil", 1, true) and dist or dist + 100
+				if score < bestScore then
+					best, bestScore, bestAt = prompt, score, at
+				end
+			end
+		end
+	end
+	return best, bestAt
+end
+
 local function pressPrompt(prompt)
 	local ok = pcall(function()
 		prompt:InputHoldBegin()
@@ -2695,6 +2739,7 @@ local CRYSTAL_HUNT_ANCHOR = Vector3.new(-14700, 1343.7, -6900)
 local CRYSTAL_WALK_SPEED = 100
 local CRYSTAL_SHOW_DELAY = 18.0
 local CRYSTAL_TAKE_RETRY = 2.5
+local CRYSTAL_GRAB_WAIT = 10
 local CRYSTAL_WAYPOINT_STALE = 8.0
 local CRYSTAL_AT_TARGET_RESYNC = 4.0
 local CRYSTAL_CHECK_TTL = 150.0
@@ -3189,29 +3234,57 @@ local function runCrystalHuntQuest()
 				return
 			end
 
-			if #C.takeQueue == 0 then
-				local prompt = findAmbilPrompt(hrp.Position, 14)
-				if prompt and (C.promptTries or 0) < 5 then
-					if C.promptRef ~= prompt then
-						C.promptRef = prompt
-						C.promptTries = 0
-						C.promptReadyAt = now + CRYSTAL_SHOW_DELAY
-						log(string.format("Hunt: prompt Ambil tanpa CrystalShow, tunggu %.0fs", CRYSTAL_SHOW_DELAY))
+			local prompt, at = findCrystalPrompt(hrp.Position)
+			local headId = C.takeQueue[1]
+			local head = headId and C.shown[headId]
+			if not at and head and flatDist(hrp.Position, head.pos) <= 3.0 then
+				at = head.pos
+			end
+			if at then
+				if not C.grabPos or flatDist(C.grabPos, at) > 6 then
+					C.grabPos, C.grabAt, C.grabTries = at, nil, 0
+				end
+				if C.grabTries < 4 then
+					C.atTargetSince = 0
+					if C.target then
+						C.target.at = now
+					end
+					if flatDist(hrp.Position, at) > 3.0 then
+						stepToward(hrp, char, at, 2.0)
+						return
 					end
 					hrp.AssemblyLinearVelocity = Vector3.zero
 					C.lastStep = now
-					if now >= C.promptReadyAt then
-						C.promptTries = C.promptTries + 1
-						C.takes = C.takes + 1
-						nudge()
-						pressPrompt(prompt)
-						C.promptReadyAt = os.clock() + CRYSTAL_TAKE_RETRY
-					else
-						task.wait(0.15)
+					if not C.grabAt then
+						C.grabAt = now + CRYSTAL_GRAB_WAIT
+						notify(string.format("Kristal: tunggu %d detik", CRYSTAL_GRAB_WAIT))
 					end
+					if now < C.grabAt then
+						task.wait(0.1)
+						return
+					end
+					C.grabTries = C.grabTries + 1
+					if C.grabTries > 1 then
+						nudge()
+					end
+					if prompt then
+						log(string.format("Kristal: tekan prompt '%s' #%d (%s)", prompt.ActionText, C.grabTries, prompt:GetFullName()))
+						pressPrompt(prompt)
+					else
+						notify("Kristal: tidak ada ProximityPrompt di sini")
+						if headId then
+							ChristmasQuestRemote:FireServer("CrystalTake", headId)
+						end
+						for p in pairs(worldPrompts) do
+							local pp = promptPosition(p)
+							if pp and (pp - hrp.Position).Magnitude < 40 then
+								log(string.format("Prompt dekat: '%s' / '%s' jarak=%.0f enabled=%s %s", p.ActionText, p.ObjectText,
+									(pp - hrp.Position).Magnitude, tostring(p.Enabled), p:GetFullName()))
+							end
+						end
+					end
+					C.grabAt = os.clock() + CRYSTAL_TAKE_RETRY
 					return
-				elseif prompt and C.promptRef ~= prompt then
-					C.promptTries = 0
 				end
 			end
 
@@ -4123,6 +4196,9 @@ local function chapter3Completed()
 	if Q.ch3Gift or Q.scenes["ch3_gift"] then
 		return true
 	end
+	if getHud().title:find("Balikin hadiah") then
+		return false
+	end
 	local step = tonumber(Q.hudStep)
 	if step and step >= 105 then
 		return true
@@ -4716,48 +4792,44 @@ local function runBossFightQuest()
 end
 
 local function ch3ResetCharacter()
+	local lp = LocalPlayer
+	local respawned = false
+	local conn = lp.CharacterAdded:Connect(function()
+		respawned = true
+	end)
 	for try = 1, 3 do
-		local lp = LocalPlayer
 		local char = lp.Character
 		local hum = char and char:FindFirstChildOfClass("Humanoid")
-		if not hum then
-			local ok, c = pcall(function()
-				return lp.Character or lp.CharacterAdded:Wait()
-			end)
-			hum = ok and c and c:FindFirstChildOfClass("Humanoid") or nil
-		end
-		local added = false
-		local conn = lp.CharacterAdded:Connect(function()
-			added = true
-		end)
+		log("Ch3 reset: percobaan " .. tostring(try))
 		if hum then
 			pcall(function()
 				hum.PlatformStand = false
 				hum.Sit = false
 				hum.Health = 0
+				hum:ChangeState(Enum.HumanoidStateType.Dead)
+			end)
+			pcall(function()
+				char:BreakJoints()
 			end)
 		end
-		local t0 = os.clock()
-		while not added and os.clock() - t0 < 10 do
-			task.wait(0.1)
+		waitFor(function()
+			return respawned
+		end, 10, 0.2)
+		if respawned then
+			break
 		end
-		pcall(function() conn:Disconnect() end)
-		if added then
-			task.wait(2.5)
-			if lp:GetAttribute("XmasOtherWorld") == nil then
-				return true
-			end
-			waitFor(function()
-				return lp:GetAttribute("XmasOtherWorld") == nil
-			end, 3, 0.2)
-			if lp:GetAttribute("XmasOtherWorld") == nil then
-				return true
-			end
-		end
-		log("Ch3 reset: percobaan " .. tostring(try) .. " belum keluar otherworld (respawned=" .. tostring(added) .. "); ulangi")
-		task.wait(1.0)
 	end
-	return LocalPlayer:GetAttribute("XmasOtherWorld") ~= true
+	if not respawned then
+		notify("Reset otomatis gagal. Reset manual: menu Roblox > Reset Character")
+		waitFor(function()
+			return respawned
+		end, 180, 0.5)
+	end
+	conn:Disconnect()
+	if respawned then
+		task.wait(3)
+	end
+	return respawned and not lp:GetAttribute("XmasOtherWorld")
 end
 
 local function ch3SantaPos()
@@ -4842,17 +4914,13 @@ local function runReturnToSanta()
 	local h0 = getHud()
 	log("Ch3 Santa: mulai (XmasOtherWorld=" .. tostring(LocalPlayer:GetAttribute("XmasOtherWorld"))
 		.. ", title=" .. h0.title .. ", hudStep=" .. tostring(Q.hudStep) .. ")")
-	if LocalPlayer:GetAttribute("XmasOtherWorld") == true then
-		log("Ch3 Santa: reset character buat keluar dari otherworld")
-		local ok = ch3ResetCharacter()
-		if not ok then
-			log("Ch3 Santa: reset pertama belum berhasil; coba sekali lagi")
-			ok = ch3ResetCharacter()
+	local away = (getRoot().Position - ch3SantaPos()).Magnitude
+	notify(string.format("Menuju Santa, jarak %.0f", away))
+	if LocalPlayer:GetAttribute("XmasOtherWorld") or away > 25000 then
+		notify("Santa: reset character dulu buat keluar otherworld")
+		if not ch3ResetCharacter() then
+			log("Ch3 Santa: status otherworld belum hilang, tetap coba jalan")
 		end
-		if not ok then
-			log("Ch3 Santa: GAGAL keluar otherworld, tetap lanjut ke Santa")
-		end
-		log("Ch3 Santa: respawn di kota ok")
 	end
 	task.wait(1.0)
 	if not (Q.ch3Gift or Q.scenes["ch3_gift"] or (tonumber(Q.hudStep) or 0) >= 105) then
