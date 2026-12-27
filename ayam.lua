@@ -1482,8 +1482,11 @@ local function seatInCar(car)
 		return false, hum, hrp
 	end
 	if hum.SeatPart ~= seat then
-		leaveSeat()
-		glideChar(seat.CFrame + Vector3.new(0, 3, 0))
+		if hum.Sit then
+			hum.Sit = false
+			task.wait(0.1)
+		end
+		hrp.CFrame = seat.CFrame + Vector3.new(0, 3, 0)
 		task.wait(0.25)
 		pcall(function() seat:Sit(hum) end)
 		task.wait(0.3)
@@ -1521,8 +1524,17 @@ local function getThief()
 	return ct:FindFirstChild("Car7") or ct:FindFirstChildWhichIsA("Model")
 end
 
+local function thiefSpot()
+	local wp = Q.wpTargets["Mobil pencuri"]
+	if Q.currentWpName == "Mobil pencuri" and typeof(Q.currentWpTarget) == "Vector3" then
+		wp = Q.currentWpTarget
+	end
+	return getWaypointTarget("Mobil pencuri", wp or THIEF_FALLBACK) + Vector3.new(0, 2, 45)
+end
 local function parkCarAtThiefStart(car, seat, tries)
 	local triesN = tries or 48
+	local spot = thiefSpot()
+	log(string.format("Thief: menuju %.0f,%.0f,%.0f", spot.X, spot.Y, spot.Z))
 	for attempt = 1, triesN do
 		if getThief() then
 			return true
@@ -1533,10 +1545,10 @@ local function parkCarAtThiefStart(car, seat, tries)
 		end
 		local cp = car:GetPivot().Position
 		local root = getRoot()
-		local carNear = flatDist(cp, THIEF_START_POS) < 25
-		local plyNear = flatDist(root.Position, THIEF_START_POS) < 80
+		local carNear = flatDist(cp, spot) < 25
+		local plyNear = flatDist(root.Position, spot) < 80
 		if not carNear or not plyNear then
-			glideCar(car, CFrame.new(THIEF_START_POS))
+			car:PivotTo(CFrame.new(spot))
 			setCarVelocity(car, Vector3.zero)
 			task.wait(0.15)
 			cp = car:GetPivot().Position
@@ -1669,8 +1681,7 @@ local function runThiefCarQuest()
 					phase = "approach"
 					phaseAt = now
 					cycles = cycles + 1
-					glideCar(car, CFrame.lookAt(tp - dir * 45 + Vector3.new(0, 1, 0), tp + dir * 5))
-					phaseAt = os.clock()
+					car:PivotTo(CFrame.lookAt(tp - dir * 45 + Vector3.new(0, 1, 0), tp + dir * 5))
 					setCarVelocity(car, dir * 200)
 					log(string.format("Thief cycle %d start gap=%.0f", cycles, gapDist))
 				elseif phase == "approach" then
@@ -1704,9 +1715,11 @@ local function runThiefCarQuest()
 				phase = "wait"
 				lastPos = nil
 				local now = os.clock()
-				if now - lastParkAt > 0.6 and flatDist(car:GetPivot().Position, THIEF_START_POS) > 25 then
+				if now - lastParkAt > 0.6 then
 					lastParkAt = now
-					parkCarAtThiefStart(car, seat, 2)
+					if flatDist(car:GetPivot().Position, thiefSpot()) > 25 then
+						parkCarAtThiefStart(car, seat, 2)
+					end
 				end
 			end
 			task.wait(0.035)
