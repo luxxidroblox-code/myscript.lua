@@ -289,7 +289,7 @@ local function getWaypointTarget(name, fallback)
 	return fallback
 end
 
-local TWEEN_SPEED = 300
+local TWEEN_SPEED = 150
 local NPC_HOP = 100
 local NPC_WAIT = 1
 
@@ -2692,7 +2692,7 @@ local function runRaceQuest()
 end
 
 local CRYSTAL_HUNT_ANCHOR = Vector3.new(-14700, 1343.7, -6900)
-local CRYSTAL_WALK_SPEED = TWEEN_SPEED
+local CRYSTAL_WALK_SPEED = 100
 local CRYSTAL_SHOW_DELAY = 18.0
 local CRYSTAL_TAKE_RETRY = 2.5
 local CRYSTAL_WAYPOINT_STALE = 8.0
