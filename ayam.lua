@@ -6,6 +6,35 @@ local RunService = game:GetService("RunService")
 local LocalPlayer = Players.LocalPlayer
 local PlayerGui = LocalPlayer:WaitForChild("PlayerGui")
 
+do
+	local previous = _G.ChristmasAuto
+	if type(previous) == "table" and type(previous.shutdown) == "function" then
+		pcall(previous.shutdown)
+	end
+end
+
+local Session = { threads = {}, conns = {} }
+
+local function hook(signal, fn)
+	local conn = signal:Connect(fn)
+	Session.conns[#Session.conns + 1] = conn
+	return conn
+end
+
+local function spawnJob(fn)
+	local co = coroutine.create(fn)
+	Session.threads[#Session.threads + 1] = co
+	task.spawn(co)
+	return co
+end
+
+local function later(seconds, fn)
+	local co = coroutine.create(fn)
+	Session.threads[#Session.threads + 1] = co
+	task.delay(seconds, co)
+	return co
+end
+
 local NetworkEvents = ReplicatedStorage:WaitForChild("NetworkContainer"):WaitForChild("RemoteEvents")
 local NpcDialogRemote = NetworkEvents:WaitForChild("NpcDialog")
 local ChristmasQuestRemote = NetworkEvents:WaitForChild("ChristmasQuest")
@@ -97,7 +126,8 @@ _G.ChristmasAuto = Q
 local function log(msg)
 	local line = string.format("%.1f %s", os.clock() - Q.startedAt, tostring(msg))
 	Q.log[#Q.log + 1] = line
-	if #Q.log > 400 then
+	Q.logDirty = true
+	if #Q.log > 600 then
 		table.remove(Q.log, 1)
 	end
 	print("[Quest] " .. line)
@@ -289,8 +319,8 @@ local function getWaypointTarget(name, fallback)
 	return fallback
 end
 
-local TWEEN_SPEED = 150
-local NPC_HOP = 100
+local TWEEN_SPEED = 250
+local NPC_HOP = 250
 local NPC_WAIT = 1
 
 local function holdStill(getCF, setCF, seconds)
@@ -314,8 +344,20 @@ local function glide(getCF, setCF, goal)
 	if dist > 50 then
 		log(string.format("Move cepat %.0f studs", dist))
 	end
+
+	local noclipConn = hook(RunService.Stepped, function()
+		local c = LocalPlayer.Character
+		if c then
+			for _, d in ipairs(c:GetDescendants()) do
+				if d:IsA("BasePart") then
+					d.CanCollide = false
+				end
+			end
+		end
+	end)
 	local budget = dist / TWEEN_SPEED * 2 + 5
 	local deadline = os.clock() + budget
+	local arrived = false
 	while os.clock() < deadline do
 		if cooldownLeft() > 0 then
 			holdStill(getCF, setCF, 0)
@@ -324,18 +366,22 @@ local function glide(getCF, setCF, goal)
 		local dt = RunService.Heartbeat:Wait()
 		local cur = getCF()
 		if not cur then
-			return false
+			break
 		end
 		local delta = goal.Position - cur.Position
 		local step = TWEEN_SPEED * math.min(dt, 0.1)
 		if delta.Magnitude <= step then
 			setCF(goal)
-			return true
+			arrived = true
+			break
 		end
 		setCF(goal.Rotation + (cur.Position + delta.Unit * step))
 	end
-	log("Tween timeout")
-	return false
+	noclipConn:Disconnect()
+	if not arrived then
+		log("Tween timeout")
+	end
+	return arrived
 end
 
 local function hopToNpc(goal)
@@ -840,7 +886,7 @@ local function runSnowballTrafficQuest()
 		return true
 	end
 
-	local conn = ChristmasQuestRemote.OnClientEvent:Connect(function(kind, data)
+	local conn = hook(ChristmasQuestRemote.OnClientEvent, function(kind, data)
 		if kind == "TrafficCar" and type(data) == "table" then
 			if data.id ~= nil then
 				local id = tostring(data.id)
@@ -1191,7 +1237,7 @@ local function runSnowmanAffinity(snowFieldPos)
 		return snowmen:FindFirstChild("Snowman_" .. tostring(LocalPlayer.UserId)) or snowmen:FindFirstChildWhichIsA("Model")
 	end
 
-	local conn = ChristmasQuestRemote.OnClientEvent:Connect(function(kind, data)
+	local conn = hook(ChristmasQuestRemote.OnClientEvent, function(kind, data)
 		local now = os.clock()
 		if kind == "FriendWish" and type(data) == "table" then
 			S.wish = { kind = tostring(data.kind), at = now, seconds = tonumber(data.seconds) or 60, data = data }
@@ -1620,7 +1666,7 @@ local function runThiefCarQuest()
 	end
 
 	local S = { piece3 = false, dropPos = nil, hitCount = 0, stopped = false }
-	local conn = ChristmasQuestRemote.OnClientEvent:Connect(function(kind, data)
+	local conn = hook(ChristmasQuestRemote.OnClientEvent, function(kind, data)
 		if kind == "ChaseHit" and type(data) == "table" then
 			S.hitCount = tonumber(data.hits) or (S.hitCount + 1)
 			log("ChaseHit " .. tostring(S.hitCount))
@@ -2019,7 +2065,7 @@ local function runLanternQuest()
 		log("Lantern: urutan selesai diklik (len=" .. tostring(#seq) .. ")")
 	end
 
-	L.conn = ChristmasQuestRemote.OnClientEvent:Connect(function(kind, data)
+	L.conn = hook(ChristmasQuestRemote.OnClientEvent, function(kind, data)
 		if kind == "LanternShow" and type(data) == "table" and type(data.sequence) == "table" then
 			local seq = {}
 			for i, v in ipairs(data.sequence) do
@@ -2032,7 +2078,7 @@ local function runLanternQuest()
 			local step = tonumber(data.step) or 0.8
 			local waitTime = #seq * step + 0.35
 			log(string.format("LanternShow #%d seq=[%s] step=%.2f tunggu %.2fs", L.showCount, table.concat(seq, ","), step, waitTime))
-			task.delay(waitTime, function()
+			later(waitTime, function()
 				if token ~= L.token then
 					return
 				end
@@ -2187,7 +2233,7 @@ local function runIceQuest()
 		return false
 	end
 
-	I.conn = ChristmasQuestRemote.OnClientEvent:Connect(function(kind, data)
+	I.conn = hook(ChristmasQuestRemote.OnClientEvent, function(kind, data)
 		if kind == "IceStart" and type(data) == "table" and type(data.cracks) == "table" then
 			I.cracks = {}
 			I.hits = {}
@@ -2528,7 +2574,7 @@ local function runRaceQuest()
 		return false
 	end
 
-	R.conn = ChristmasQuestRemote.OnClientEvent:Connect(function(kind, data)
+	R.conn = hook(ChristmasQuestRemote.OnClientEvent, function(kind, data)
 		if kind == "RaceStart" and type(data) == "table" then
 			R.sawStart = true
 			if type(data.gates) == "table" and #data.gates > 0 then
@@ -2739,7 +2785,7 @@ local CRYSTAL_HUNT_ANCHOR = Vector3.new(-14700, 1343.7, -6900)
 local CRYSTAL_WALK_SPEED = 100
 local CRYSTAL_SHOW_DELAY = 18.0
 local CRYSTAL_TAKE_RETRY = 2.5
-local CRYSTAL_GRAB_WAIT = 10
+local CRYSTAL_GRAB_WAIT = 5
 local CRYSTAL_WAYPOINT_STALE = 8.0
 local CRYSTAL_AT_TARGET_RESYNC = 4.0
 local CRYSTAL_CHECK_TTL = 150.0
@@ -2991,7 +3037,7 @@ local function runCrystalHuntQuest()
 		return false
 	end
 
-	C.conn = ChristmasQuestRemote.OnClientEvent:Connect(function(kind, data)
+	C.conn = hook(ChristmasQuestRemote.OnClientEvent, function(kind, data)
 		if kind == "Waypoint" then
 			if type(data) == "table" and data.name == "Kristal es" and typeof(data.target) == "Vector3" then
 				setTarget(data.target, true)
@@ -3519,6 +3565,7 @@ local function runSnowmanHuntQuest()
 	Q.snowman = A
 
 	local function addLog(s)
+		log("[Snowman] " .. s)
 		if #A.log < 400 then
 			A.log[#A.log + 1] = string.format("%.1f %s", os.clock() - A.startedAt, s)
 		end
@@ -3562,7 +3609,7 @@ local function runSnowmanHuntQuest()
 		return false
 	end
 
-	A.conn = ChristmasQuestRemote.OnClientEvent:Connect(function(kind, data)
+	A.conn = hook(ChristmasQuestRemote.OnClientEvent, function(kind, data)
 		if kind == "Toast" and type(data) == "string" then
 			local secs = data:match("Coba lagi%s+(%d+)%s+detik")
 			if secs then
@@ -3818,13 +3865,19 @@ local function runSnowmanHuntQuest()
 			else
 				local sh = A.shiver
 				if sh and sh.part and sh.part.Parent == sf0 and not A.checked[sh.part]
-					and (now - sh.lastT) <= 2.6 and sh.part:FindFirstChild("Chapter2Prompt")
-					and now - lastFire >= 0.9 then
+					and (now - sh.lastT) <= 8.0 and sh.part:FindFirstChild("Chapter2Prompt")
+					and now - lastFire >= 0.45 then
 					part = sh.part
 					why = "shiver#" .. tostring(sh.count)
 				end
 			end
 			if not part then
+
+				local lastShiverT = (A.shiver and A.shiver.lastT) or 0
+				if now - lastShiverT < 12.0 then
+					task.wait(0.15)
+					return
+				end
 				if now - lastFire < MIN_GAP then
 					task.wait(math.min(0.2, MIN_GAP - (now - lastFire)))
 					return
@@ -4354,6 +4407,7 @@ local function ch3RunFightAttempt(bf, budget)
 		if #S.events > 240 then
 			table.remove(S.events, 1)
 		end
+		log("[Boss] " .. s)
 	end
 
 	local function setHoverPos(p, alt)
@@ -4453,7 +4507,7 @@ local function ch3RunFightAttempt(bf, budget)
 		end
 	end
 
-	local evConn = bf.event.OnClientEvent:Connect(function(kind, arg1, arg2)
+	local evConn = hook(bf.event.OnClientEvent, function(kind, arg1, arg2)
 		local ok, err = pcall(function()
 			local now = os.clock()
 			local srv = workspace:GetServerTimeNow()
@@ -4513,7 +4567,7 @@ local function ch3RunFightAttempt(bf, budget)
 		end
 	end)
 
-	local renderConn = RunService.RenderStepped:Connect(function()
+	local renderConn = hook(RunService.RenderStepped, function()
 		if not S.active then
 			return
 		end
@@ -4533,7 +4587,7 @@ local function ch3RunFightAttempt(bf, budget)
 		hrp.AssemblyAngularVelocity = Vector3.new(0, 0, 0)
 	end)
 
-	local hbConn = RunService.Heartbeat:Connect(function()
+	local hbConn = hook(RunService.Heartbeat, function()
 		if not S.active then
 			return
 		end
@@ -4794,7 +4848,7 @@ end
 local function ch3ResetCharacter()
 	local lp = LocalPlayer
 	local respawned = false
-	local conn = lp.CharacterAdded:Connect(function()
+	local conn = hook(lp.CharacterAdded, function()
 		respawned = true
 	end)
 	for try = 1, 3 do
@@ -4916,14 +4970,15 @@ local function runReturnToSanta()
 		.. ", title=" .. h0.title .. ", hudStep=" .. tostring(Q.hudStep) .. ")")
 	local away = (getRoot().Position - ch3SantaPos()).Magnitude
 	notify(string.format("Menuju Santa, jarak %.0f", away))
-	if LocalPlayer:GetAttribute("XmasOtherWorld") or away > 25000 then
-		notify("Santa: reset character dulu buat keluar otherworld")
+
+	if LocalPlayer:GetAttribute("XmasOtherWorld") or away > 120 then
+		notify("Santa: reset character dulu biar respawn deket kota")
 		if not ch3ResetCharacter() then
-			log("Ch3 Santa: status otherworld belum hilang, tetap coba jalan")
+			log("Ch3 Santa: reset belum tuntas, tetap lanjut ke Santa")
 		end
 	end
 	task.wait(1.0)
-	if not (Q.ch3Gift or Q.scenes["ch3_gift"] or (tonumber(Q.hudStep) or 0) >= 105) then
+	if not (Q.ch3Gift or Q.scenes["ch3_gift"] or (tonumber(Q.hudStep) or 0) > 105) then
 		local talked = ch3TalkToSanta()
 		if not talked then
 			task.wait(1.5)
@@ -4932,7 +4987,7 @@ local function runReturnToSanta()
 		log("Ch3 Santa: selesai bicara ok=" .. tostring(talked))
 	end
 	waitFor(function()
-		return Q.ch3Gift or Q.scenes["ch3_gift"] or Q.lastSceneKey == "ch3_gift" or (tonumber(Q.hudStep) or 0) >= 105
+		return Q.ch3Gift or Q.scenes["ch3_gift"] or Q.lastSceneKey == "ch3_gift" or (tonumber(Q.hudStep) or 0) > 105
 	end, 10, 0.2)
 	if Q.ch3Gift or Q.scenes["ch3_gift"] or Q.lastSceneKey == "ch3_gift" then
 		log("Ch3 Santa: Scene ch3_gift diterima -> skip cutscene hadiah")
@@ -5447,20 +5502,50 @@ local function runChapter2Flow()
 		return false
 	end
 
-	if titleIn("Buka gerbang") then
-		local okResume = runStage("Ch2 Finale", runChapter2Finale, 2, 3.0)
-		waitFor(inChapter3, 10, 0.2)
-		return okResume or inChapter3()
+	local function ch2ResumeAt()
+		local hh = getHud()
+		local t = hh.title
+		local prog = hh.progress
+		local ch = tonumber(Q.ch2 and Q.ch2.chapter or 0) or 0
+		local st = tonumber(Q.ch2 and Q.ch2.stage or 0) or 0
+		local pc = tonumber(Q.ch2 and Q.ch2.pieces or 0) or 0
+		if t:find("Buka gerbang") or t:find("5/5") or Q.scenes["laras_found"]
+			or (ch == 2 and (st >= 8 or pc >= 5)) or (ch >= 3) then
+			return 7
+		end
+		if t:find("4/5") or (ch == 2 and st == 7 and pc == 4) then
+			return 6
+		end
+		if t:find("3/5") or prog:find("Kristal") or (ch == 2 and st == 7 and pc == 3) then
+			return 5
+		end
+		if t:find("2/5") or prog:find("Lap") or (ch == 2 and st == 7 and pc == 2) then
+			return 4
+		end
+		if t:find("1/5") or prog:find("Retakan") or (ch == 2 and st == 7 and pc == 1) then
+			return 3
+		end
+		if t:find("Kunci penjara") or prog:find("Ronde") or (ch == 2 and st == 7 and pc == 0) then
+			return 2
+		end
+		if t:find("Temui warga desa") or (ch == 2 and st == 6) then
+			return 1
+		end
+		return 0
 	end
+	local resumeAt = ch2ResumeAt()
+	log("Chapter 2 resume: mulai dari tahap " .. tostring(resumeAt) .. "/7 (title=" .. getHud().title .. ")")
 
 	local function enteredGate()
-		local hh = getHud()
+		if resumeAt >= 1 then
+			return true
+		end
 		if Q.ch2Entered or (Q.ch2 and tonumber(Q.ch2.chapter or 0) >= 2) then
 			return true
 		end
 		return titleIn("Masuk gerbang", "Temui warga desa", "Kunci penjara")
 	end
-	if not enteredGate() then
+	if resumeAt == 0 and not enteredGate() then
 		if not runStage("Ch2 EnterGate", runFinalGate, 2, 2.0) then
 			return false
 		end
@@ -5470,46 +5555,66 @@ local function runChapter2Flow()
 	end
 	log("Chapter 2: gerbang sudah dimasuki (title=" .. getHud().title .. ")")
 
-	if not runStage("Ch2 Elder", runElderDialog, 2, 2.0) then
-		return false
+	if resumeAt <= 1 then
+		if not runStage("Ch2 Elder", runElderDialog, 2, 2.0) then
+			return false
+		end
+		waitFor(function()
+			local hh = getHud()
+			return hh.title:find("Kunci penjara") or hh.progress:find("Ronde") or hh.progress:find("Retakan")
+				or hh.progress:find("Lap") or hh.progress:find("Kristal") or hh.chapter:find("Chapter 3")
+		end, 10)
+		skipCutscene(2)
+	else
+		log("Chapter 2: Elder dilewati (resume tahap " .. tostring(resumeAt) .. ")")
 	end
-	waitFor(function()
-		local hh = getHud()
-		return hh.title:find("Kunci penjara") or hh.progress:find("Ronde") or hh.progress:find("Retakan")
-			or hh.progress:find("Lap") or hh.progress:find("Kristal") or hh.chapter:find("Chapter 3")
-	end, 10)
-	skipCutscene(2)
 
-	if not runStage("Ch2 Lantern", runLanternQuest, 2, 2.5) then
-		return false
+	if resumeAt <= 2 then
+		if not runStage("Ch2 Lantern", runLanternQuest, 2, 2.5) then
+			return false
+		end
+		waitFor(function()
+			return titleIn("1/5", "2/5", "3/5", "4/5", "5/5") or progressIn("Retakan", "Lap", "Kristal") or inChapter3()
+		end, 12)
+	else
+		log("Chapter 2: Lantern dilewati (resume tahap " .. tostring(resumeAt) .. ")")
 	end
-	waitFor(function()
-		return titleIn("1/5", "2/5", "3/5", "4/5", "5/5") or progressIn("Retakan", "Lap", "Kristal") or inChapter3()
-	end, 12)
 
-	if not runStage("Ch2 Ice", runIceQuest, 2, 3.0) then
-		return false
+	if resumeAt <= 3 then
+		if not runStage("Ch2 Ice", runIceQuest, 2, 3.0) then
+			return false
+		end
+		waitFor(function()
+			return titleIn("2/5", "3/5", "4/5", "5/5") or progressIn("Lap", "Kristal") or inChapter3()
+		end, 12)
+	else
+		log("Chapter 2: Ice dilewati (resume tahap " .. tostring(resumeAt) .. ")")
 	end
-	waitFor(function()
-		return titleIn("2/5", "3/5", "4/5", "5/5") or progressIn("Lap", "Kristal") or inChapter3()
-	end, 12)
 
-	if not runStage("Ch2 Race", runRaceQuest, 2, 3.0) then
-		return false
+	if resumeAt <= 4 then
+		if not runStage("Ch2 Race", runRaceQuest, 2, 3.0) then
+			return false
+		end
+		waitFor(function()
+			return titleIn("3/5", "4/5", "5/5") or progressIn("Kristal") or inChapter3()
+		end, 12)
+	else
+		log("Chapter 2: Race dilewati (resume tahap " .. tostring(resumeAt) .. ")")
 	end
-	waitFor(function()
-		return titleIn("3/5", "4/5", "5/5") or progressIn("Kristal") or inChapter3()
-	end, 12)
 
-	if not runStage("Ch2 CrystalHunt", runCrystalHuntQuest, 2, 3.0) then
-		return false
+	if resumeAt <= 5 then
+		if not runStage("Ch2 CrystalHunt", runCrystalHuntQuest, 2, 3.0) then
+			return false
+		end
+		waitFor(function()
+			return titleIn("4/5", "5/5") or inChapter3()
+		end, 15)
+		skipCutscene(2)
+	else
+		log("Chapter 2: CrystalHunt dilewati (resume tahap " .. tostring(resumeAt) .. ")")
 	end
-	waitFor(function()
-		return titleIn("4/5", "5/5") or inChapter3()
-	end, 15)
-	skipCutscene(2)
 
-	if not inChapter3() then
+	if resumeAt <= 6 and not inChapter3() then
 		if not runStage("Ch2 SnowmanHunt", runSnowmanHuntQuest, 2, 2.0) then
 			return false
 		end
@@ -5519,6 +5624,8 @@ local function runChapter2Flow()
 				or (Q.ch2 and tonumber(Q.ch2.chapter or 0) == 2 and (tonumber(Q.ch2.pieces) or 0) >= 5)
 		end, 15, 0.2)
 		skipCutscene(2)
+	elseif resumeAt > 6 then
+		log("Chapter 2: SnowmanHunt dilewati (resume tahap " .. tostring(resumeAt) .. ")")
 	end
 
 	if inChapter3() then
@@ -5556,7 +5663,7 @@ local function main()
 	end
 
 	Q.continueAccepted = false
-	Q.continueThread = task.spawn(function()
+	Q.continueThread = spawnJob(function()
 		while not Q.stopAll do
 			if cooldownLeft() <= 0 and not chapter3Completed() then
 				local okA, accepted = pcall(acceptContinuePrompt)
@@ -5567,6 +5674,18 @@ local function main()
 				end
 			end
 			task.wait(0.5)
+		end
+	end)
+
+	Q.autoSkipThread = spawnJob(function()
+		while not Q.stopAll do
+			local okS, skipped = pcall(clickSkipIfVisible)
+			if okS and skipped then
+				log("AutoSkip: klik Skip cutscene")
+				task.wait(0.4)
+			else
+				task.wait(0.2)
+			end
 		end
 	end)
 
@@ -5617,7 +5736,217 @@ local function main()
 	Q.stopAll = true
 	log("Automation selesai. chapter=" .. hEnd.chapter .. " | title=" .. hEnd.title .. " | progress=" .. hEnd.progress
 		.. " | hudStep=" .. tostring(Q.hudStep) .. " | done=" .. tostring(Q.done))
-	print("[Quest] Automation selesai. done=" .. tostring(Q.done))
 end
 
-main()
+local function buildUI()
+	local UI_URL = "https://raw.githubusercontent.com/luxxidroblox-code/myscript.lua/refs/heads/main/projectsionloader.lua"
+	local LOG_PAGE = 50
+
+	local Wind
+	local lastErr = "unknown error"
+	for attempt = 1, 3 do
+		local ok, res = pcall(function()
+			local source = game:HttpGet(UI_URL .. "?v=" .. tostring(os.time()) .. attempt)
+			if type(source) ~= "string" or not source:find("function Library:CreateWindow", 1, true) then
+				error("download is not the UI library", 0)
+			end
+			local fn, cerr = loadstring(source)
+			if not fn then
+				error("compile error: " .. tostring(cerr), 0)
+			end
+			return fn()
+		end)
+		if ok and type(res) == "table" then
+			Wind = res
+			break
+		end
+		lastErr = tostring(res)
+		task.wait(1)
+	end
+	if not Wind then
+		log("Projectsion UI gagal dimuat, pakai WindUI: " .. lastErr)
+		Wind = loadstring(game:HttpGet("https://raw.githubusercontent.com/Footagesus/WindUI/main/dist/main.lua"))()
+	end
+
+	local Window = Wind:CreateWindow({
+		Title = "Christmas Quest",
+		SubTitle = "Projectsion",
+		TabWidth = 160,
+		Size = UDim2.fromOffset(580, 460),
+		Theme = "Dark",
+		OpenButton = { Enabled = true, Title = "Quest", Draggable = true },
+	})
+
+	local autoToggle
+	local alive = true
+
+	local function setToggleOff()
+		if autoToggle then
+			pcall(function()
+				autoToggle:Set(false, true)
+			end)
+		end
+	end
+
+	local function releaseRun()
+		Q.stopAll = true
+		for _, conn in ipairs(Session.conns) do
+			pcall(function()
+				conn:Disconnect()
+			end)
+		end
+		local current = coroutine.running()
+		for _, co in ipairs(Session.threads) do
+			if co ~= current and coroutine.status(co) ~= "dead" then
+				pcall(task.cancel, co)
+			end
+		end
+		table.clear(Session.conns)
+		table.clear(Session.threads)
+		if Q.boss then
+			Q.boss.active = false
+			Q.boss.hover.on = false
+		end
+		pcall(function()
+			local hum = LocalPlayer.Character:FindFirstChildOfClass("Humanoid")
+			if hum.SeatPart then
+				hum.SeatPart.AssemblyLinearVelocity = Vector3.zero
+			end
+		end)
+		Q.running = false
+	end
+
+	local function startQuest()
+		if Q.running then
+			return
+		end
+		Q.running = true
+		Q.stopAll = false
+		Q.done = false
+		spawnJob(function()
+			local ok, err = pcall(main)
+			if not ok then
+				log("Automation error: " .. tostring(err))
+			end
+			releaseRun()
+			setToggleOff()
+		end)
+	end
+
+	local function stopQuest()
+		if not Q.running then
+			return
+		end
+		releaseRun()
+		log("Auto Quest dihentikan")
+	end
+
+	function Q.shutdown()
+		alive = false
+		stopQuest()
+		for _, conn in ipairs({ globalCqConn, Q.promptConn, Q.shownConn }) do
+			pcall(function()
+				conn:Disconnect()
+			end)
+		end
+		pcall(function()
+			Window:Destroy()
+		end)
+		pcall(function()
+			Wind:Destroy()
+		end)
+	end
+
+	local MainTab = Window:Tab({ Title = "Main", Icon = "zap" })
+	pcall(function()
+		MainTab:Section({ Title = "Christmas Quest" })
+	end)
+	autoToggle = MainTab:Toggle({
+		Title = "Auto Quest",
+		Desc = "Chapter 1, 2 and 3",
+		Default = false,
+		Value = false,
+		Callback = function(state)
+			if state then
+				startQuest()
+			else
+				stopQuest()
+			end
+		end,
+	})
+	local statusText = MainTab:Paragraph({ Title = "Status", Desc = "Idle" })
+	MainTab:Button({
+		Title = "Stop Script",
+		Callback = function()
+			Q.shutdown()
+		end,
+	})
+
+	local LogTab = Window:Tab({ Title = "Logs", Icon = "chart" })
+	LogTab:Button({
+		Title = "Copy All Logs",
+		Callback = function()
+			if setclipboard then
+				setclipboard(table.concat(Q.log, "\n"))
+				log("Log disalin ke clipboard")
+			else
+				log("Executor tidak mendukung setclipboard")
+			end
+		end,
+	})
+	LogTab:Button({
+		Title = "Clear Logs",
+		Callback = function()
+			table.clear(Q.log)
+			Q.logDirty = true
+		end,
+	})
+
+	local cards = {}
+	local function renderLogs()
+		local total = #Q.log
+		local needed = math.max(1, math.ceil(total / LOG_PAGE))
+		for i = 1, math.max(needed, #cards) do
+			if not cards[i] then
+				cards[i] = LogTab:Paragraph({ Title = "Log", Desc = "" })
+			end
+			local newest = total - (i - 1) * LOG_PAGE
+			local oldest = math.max(1, newest - LOG_PAGE + 1)
+			local lines = {}
+			for n = newest, oldest, -1 do
+				lines[#lines + 1] = Q.log[n]
+			end
+			local title = #lines > 0 and string.format("Log %d-%d", oldest, newest) or "Log"
+			pcall(function()
+				cards[i]:SetTitle(title)
+			end)
+			pcall(function()
+				cards[i]:SetDesc(table.concat(lines, "\n"))
+			end)
+		end
+	end
+
+	task.spawn(function()
+		while alive do
+			if Q.logDirty then
+				Q.logDirty = false
+				pcall(renderLogs)
+			end
+			pcall(function()
+				local h = getHud()
+				statusText:SetDesc((Q.running and "Running" or (Q.done and "Finished" or "Idle"))
+					.. "\nChapter: " .. h.chapter
+					.. "\nObjective: " .. h.title
+					.. "\nProgress: " .. h.progress)
+			end)
+			task.wait(0.5)
+		end
+	end)
+
+	pcall(function()
+		Window:SelectTab(1)
+	end)
+	log("UI siap. Nyalakan Auto Quest di tab Main")
+end
+
+buildUI()
